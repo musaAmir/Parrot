@@ -17,6 +17,8 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
     private let save: (URL) -> Void
     private let resetPanels: () -> Void
     private let stopPlayback: () -> Void
+    private let startRecording: () -> Void
+    private let openWelcome: () -> Void
     private let navigation = NSTableView()
     private let scroll = NSScrollView()
     private var selected: Page = .general
@@ -28,9 +30,11 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.04)
     }
 
-    init(audio: AudioManager, permissions: PermissionManager, updates: UpdateController, save: @escaping (URL) -> Void, resetPanels: @escaping () -> Void, stopPlayback: @escaping () -> Void) {
+    init(audio: AudioManager, permissions: PermissionManager, updates: UpdateController, save: @escaping (URL) -> Void, resetPanels: @escaping () -> Void, stopPlayback: @escaping () -> Void, startRecording: @escaping () -> Void, openWelcome: @escaping () -> Void) {
         self.audio = audio; self.permissions = permissions; self.updates = updates; self.save = save; self.resetPanels = resetPanels
         self.stopPlayback = stopPlayback
+        self.startRecording = startRecording
+        self.openWelcome = openWelcome
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 640), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "General"; window.isReleasedWhenClosed = false
         window.toolbar = NSToolbar(identifier: "ParrotSettings")
@@ -72,6 +76,10 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
         ])
         recordingChanges.sink { [weak self] in
             guard let self, self.selected == .recordings else { return }
+            self.refreshSoon()
+        }.store(in: &subscriptions)
+        permissions.$microphoneStatus.removeDuplicates().dropFirst().sink { [weak self] _ in
+            guard let self, self.selected == .recordings || self.selected == .permissions else { return }
             self.refreshSoon()
         }.store(in: &subscriptions)
         audio.$lastError.removeDuplicates().dropFirst().sink { [weak self] _ in self?.refreshSoon() }.store(in: &subscriptions)
@@ -244,9 +252,17 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
     }
     private func recordings() -> NSStackView {
         let stack = page()
-        let record = button(audio.isPreparingToRecord ? AudioPanelAction.cancel.title : (audio.isRecording ? AudioPanelAction.stopAndListen.title : "Record")) { [weak self] in
+        let recordTitle: String
+        if audio.isPreparingToRecord {
+            recordTitle = AudioPanelAction.cancel.title
+        } else if audio.isRecording {
+            recordTitle = AudioPanelAction.stopAndListen.title
+        } else {
+            recordTitle = permissions.microphoneStatus == .denied ? "Open Microphone Settings" : "Record"
+        }
+        let record = button(recordTitle) { [weak self] in
             guard let self else { return }
-            if self.audio.isRecording { self.audio.stopRecordingAndPlayback() } else { self.audio.startRecording() }
+            if self.audio.isRecording { self.audio.stopRecordingAndPlayback() } else { self.startRecording() }
         }
         let pause = button((audio.isRecordingPaused ? AudioPanelAction.resume : .pause).title) { [weak self] in self?.audio.toggleRecordingPause() }
         pause.isEnabled = audio.isRecording && !audio.isPreparingToRecord
@@ -286,8 +302,18 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
         let controlTitle = PermissionManager.controlPermissionTitle
         for (title, status, kind) in [("Microphone", permissions.microphoneStatus, "microphone"), (controlTitle, permissions.accessibilityStatus, "accessibility")] {
             let text = label(status.displayText); text.textColor = status.color
-            stack.addArrangedSubview(group(title, [row(label("Access"), text, button("Open System Settings") { [weak self] in self?.permissions.openSystemPreferences(for: kind) })], footer: [detail(kind == "microphone" ? "Required to record your voice. Audio stays on your Mac." : "Required for global recording shortcuts. Status refreshes when you return to Parrot.")]))
+            let requestMicrophone = kind == "microphone" && status == .notDetermined
+            let action = button(requestMicrophone ? "Allow Microphone" : "Open System Settings") { [weak self] in
+                guard let self else { return }
+                if requestMicrophone {
+                    self.permissions.requestMicrophonePermission { [weak self] _ in self?.refreshSoon() }
+                } else {
+                    self.permissions.openSystemPreferences(for: kind)
+                }
+            }
+            stack.addArrangedSubview(group(title, [row(label("Access"), text, action)], footer: [detail(kind == "microphone" ? "Required to record your voice. Audio stays on your Mac." : "Required for global recording shortcuts. Status refreshes when you return to Parrot.")]))
         }
+        stack.addArrangedSubview(row(label("Try a recording and set up shortcuts"), button("Welcome Setup…", openWelcome)))
         return stack
     }
     private func vertical(spacing: CGFloat) -> NSStackView {

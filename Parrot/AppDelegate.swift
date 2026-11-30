@@ -46,6 +46,9 @@ final class ShortcutSnapshot: @unchecked Sendable {
     var audioManager: AudioManager!
     var permissionManager: PermissionManager!
     var settingsWindow: NSWindow?
+    private var welcomeWindow: NSWindow?
+    private var welcomeRecording: URL?
+    private static let setupDismissedKey = "welcomeSetupDismissed"
     var permissionCheckTimer: Timer?
     var eventTapCreationFailed = false
     var cancellables = Set<AnyCancellable>()
@@ -69,6 +72,11 @@ final class ShortcutSnapshot: @unchecked Sendable {
     var toggleShortcutIsInHoldMode = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: Self.setupDismissedKey) == nil {
+            // Existing users can reopen setup from Permissions.
+            defaults.set(defaults.bool(forKey: "hasLaunchedBefore"), forKey: Self.setupDismissedKey)
+        }
         audioManager = AudioManager()
         permissionManager = PermissionManager()
         updates.start()
@@ -85,12 +93,22 @@ final class ShortcutSnapshot: @unchecked Sendable {
         setupShortcutObservers()
         setupGlobalKeyboardShortcut()
         setupEventTapRecovery()
-        requestPermissions()
+        permissionManager.refreshPermissions()
 
         audioManager.pruneStoredRecordings()
 
         if eventTapCreationFailed {
             startPermissionMonitoring()
+        }
+        if !defaults.bool(forKey: Self.setupDismissedKey) {
+            DispatchQueue.main.async { [weak self] in self?.openWelcomeSetup() }
+        }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        permissionManager?.refreshPermissions()
+        if eventTapCreationFailed {
+            checkAccessibilityPermissionAndRestart()
         }
     }
 
@@ -251,6 +269,10 @@ final class ShortcutSnapshot: @unchecked Sendable {
         settingsItem.target = self
         menu.addItem(settingsItem)
 
+        let setupItem = NSMenuItem(title: "Welcome Setup…", action: #selector(openWelcomeSetup), keyEquivalent: "")
+        setupItem.target = self
+        menu.addItem(setupItem)
+
         launchAtLoginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         launchAtLoginItem?.target = self
         updateLaunchAtLoginState()
@@ -373,8 +395,11 @@ final class ShortcutSnapshot: @unchecked Sendable {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // Open settings when dock icon is clicked
-        openSettings()
+        if welcomeWindow != nil {
+            openWelcomeSetup()
+        } else {
+            openSettings()
+        }
         return true
     }
 
@@ -395,37 +420,29 @@ final class ShortcutSnapshot: @unchecked Sendable {
         toggleShortcutHoldTimer = nil
     }
 
-    func requestPermissions() {
-        permissionManager.refreshPermissions()
-
-        // Only prompt when the user has never answered. Previously this ran a
-        // modal alert on every single launch once microphone access was denied,
-        // which made the app impossible to live with; the Permissions tab now
-        // carries that state instead.
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
-                DispatchQueue.main.async { [weak self] in
-                    self?.permissionManager.microphoneStatus = granted ? .granted : .denied
-                    if !granted {
-                        self?.showPermissionAlert(for: "Microphone")
-                    }
-                }
-            }
+    private func beginShortcutRecording() {
+        // A key release can arrive while the system prompt is open. Have users
+        // grant access from a button so approval cannot start a stray take.
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else {
+            openWelcomeSetup()
+            return
         }
+        audioManager.startRecording()
     }
 
-    func showPermissionAlert(for permission: String) {
-        let alert = NSAlert()
-        let displayPermission = permission.lowercased() == "accessibility" ? PermissionManager.controlPermissionTitle : permission
-        alert.messageText = "\(displayPermission) Permission Required"
-        alert.informativeText = "Parrot needs \(displayPermission) access to function properly. Please grant permission in System Settings."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Open Settings")
-        alert.addButton(withTitle: "Later")
-
-        let response = alert.runModal()
-        if response == .alertFirstButtonReturn {
-            permissionManager.openSystemPreferences(for: permission.lowercased())
+    private func beginManualRecording(in window: NSWindow, started: ((URL) -> Void)? = nil) {
+        guard !audioManager.isRecording else { return }
+        permissionManager.checkMicrophonePermission()
+        if permissionManager.microphoneStatus == .denied {
+            permissionManager.openSystemPreferences(for: "microphone")
+            return
+        }
+        permissionManager.requestMicrophonePermission { [weak self, weak window] granted in
+            guard granted, let self, window?.isVisible == true, !self.audioManager.isRecording else { return }
+            self.audioManager.startRecording()
+            if self.audioManager.isRecording, let url = self.audioManager.currentRecordingURL {
+                started?(url)
+            }
         }
     }
 
@@ -573,7 +590,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             switch action {
-            case .holdDown: self.audioManager.startRecording()
+            case .holdDown: self.beginShortcutRecording()
             case .holdUp: self.audioManager.stopRecordingAndPlayback()
             case .toggleDown: self.beginToggleShortcutPress()
             case .toggleUp: self.endToggleShortcutPress()
@@ -602,7 +619,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
                 guard let self = self else { return }
                 Log.shortcuts.debug("Toggle shortcut held past threshold - switching to hold mode")
                 self.toggleShortcutIsInHoldMode = true
-                self.audioManager.startRecording()
+                self.beginShortcutRecording()
             }
         }
     }
@@ -617,10 +634,42 @@ final class ShortcutSnapshot: @unchecked Sendable {
         } else if audioManager.isRecording {
             audioManager.stopRecordingAndPlayback()
         } else {
-            audioManager.startRecording()
+            beginShortcutRecording()
         }
 
         toggleShortcutPressTime = nil
+    }
+
+    @objc func openWelcomeSetup() {
+        if NSApp.activationPolicy() == .accessory {
+            NSApp.setActivationPolicy(.regular)
+        }
+        let window: NSWindow
+        if let existing = welcomeWindow {
+            window = existing
+        } else {
+            window = NSWindow()
+            window.title = "Parrot Setup"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.delegate = self
+            window.contentViewController = NSHostingController(rootView: WelcomeSetupView(
+                audio: audioManager, permissions: permissionManager,
+                record: { [weak self, weak window] completion in
+                    guard let self, let window else { return }
+                    self.beginManualRecording(in: window) { url in
+                        self.welcomeRecording = url
+                        completion(url)
+                    }
+                },
+                close: { [weak window] in window?.close() }
+            ))
+            window.center()
+            welcomeWindow = window
+        }
+        permissionManager.refreshPermissions()
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
     }
 
     @objc func openRecordings() {
@@ -638,7 +687,12 @@ final class ShortcutSnapshot: @unchecked Sendable {
             let controller = ParrotSettingsController(audio: audioManager, permissions: permissionManager, updates: updates,
                 save: { [weak self] url in self?.saveRecording(url) },
                 resetPanels: { [weak self] in self?.resetPanelPositions() },
-                stopPlayback: { [weak self] in self?.dismissPlaybackOverlay() })
+                stopPlayback: { [weak self] in self?.dismissPlaybackOverlay() },
+                startRecording: { [weak self] in
+                    guard let self, let window = self.settingsWindow else { return }
+                    self.beginManualRecording(in: window)
+                },
+                openWelcome: { [weak self] in self?.openWelcomeSetup() })
             settingsController = controller
             settingsWindow = controller.window
             settingsWindow?.delegate = self
@@ -661,14 +715,20 @@ final class ShortcutSnapshot: @unchecked Sendable {
     // MARK: - NSWindowDelegate
 
     func windowWillClose(_ notification: Notification) {
-        // Check if it's the settings window closing
-        if let window = notification.object as? NSWindow, window == settingsWindow {
+        guard let window = notification.object as? NSWindow else { return }
+        if window == welcomeWindow {
+            UserDefaults.standard.set(true, forKey: Self.setupDismissedKey)
+            welcomeWindow = nil
+            if audioManager.isRecording, let welcomeRecording, audioManager.currentRecordingURL == welcomeRecording {
+                audioManager.cancelRecording()
+            }
+            welcomeRecording = nil
+        } else if window == settingsWindow {
             settingsWindow = nil
             settingsController = nil
-            // Restore accessory mode if dock icon should be hidden
-            if !audioManager.showDockIcon {
-                NSApp.setActivationPolicy(.accessory)
-            }
+        }
+        if welcomeWindow == nil && settingsWindow == nil {
+            applyDockIconSetting()
         }
     }
 

@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Parrot needs access to your microphone to record and play back audio</string>
+	<string>Parrot uses the microphone to record your voice when you start a take. Recordings stay on this Mac.</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>CFBundleName</key>

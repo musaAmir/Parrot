@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CC0000000000000000000103 /* WelcomeSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000003 /* WelcomeSetupView.swift */; };
 		CC0000000000000000000102 /* FloatingPanelWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000002 /* FloatingPanelWindow.swift */; };
 		CC0000000000000000000101 /* PanelPlacement.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0000000000000000000001 /* PanelPlacement.swift */; };
 		AA29FCAE433B756FC60B4B5E /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB90684301FA7058E262A8D /* Log.swift */; };
@@ -30,6 +31,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		CC0000000000000000000003 /* WelcomeSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomeSetupView.swift; sourceTree = "<group>"; };
 		CC0000000000000000000002 /* FloatingPanelWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingPanelWindow.swift; sourceTree = "<group>"; };
 		CC0000000000000000000001 /* PanelPlacement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PanelPlacement.swift; sourceTree = "<group>"; };
 		AA0000FF2EC5AF2800000000 /* Parrot.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Parrot.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -100,6 +102,7 @@
 				AA0001112EC5AF2C00000021 /* AudioManager.swift */,
 				AA0001132EC5AF2C00000023 /* PermissionManager.swift */,
 				AA0001152EC5AF2C00000025 /* SettingsView.swift */,
+				CC0000000000000000000003 /* WelcomeSetupView.swift */,
 				AA0001172EC5AF2C00000031 /* RecordingIndicatorWindow.swift */,
 				AA0001192EC5AF2C00000033 /* PlaybackIndicatorWindow.swift */,
 				AA00011B2EC5AF2C00000035 /* ShortcutRecorder.swift */,
@@ -196,6 +199,7 @@
 				AA0001102EC5AF2C00000020 /* AudioManager.swift in Sources */,
 				AA0001122EC5AF2C00000022 /* PermissionManager.swift in Sources */,
 				AA0001142EC5AF2C00000024 /* SettingsView.swift in Sources */,
+				CC0000000000000000000103 /* WelcomeSetupView.swift in Sources */,
 				AA0001162EC5AF2C00000030 /* RecordingIndicatorWindow.swift in Sources */,
 				AA0001182EC5AF2C00000032 /* PlaybackIndicatorWindow.swift in Sources */,
 				AA00011A2EC5AF2C00000034 /* ShortcutRecorder.swift in Sources */,
@@ -344,7 +348,7 @@
 				CODE_SIGN_ENTITLEMENTS = Parrot/Parrot.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -356,7 +360,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.4.2;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.parrot.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -372,7 +376,7 @@
 				CODE_SIGN_ENTITLEMENTS = Parrot/Parrot.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 14;
+				CURRENT_PROJECT_VERSION = 15;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -384,7 +388,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.4.2;
+				MARKETING_VERSION = 1.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.parrot.app;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
