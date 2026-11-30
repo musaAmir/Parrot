@@ -222,3 +222,93 @@ struct WaveformPlayhead: View {
         .shadow(color: color.opacity(0.32), radius: 4)
     }
 }
+
+enum AudioPanelAction {
+    case pause, resume, play, replay, stopAndListen, finishAndListen, cancel, closePlayback, stopPlayback
+
+    var title: String {
+        switch self {
+        case .pause: return "Pause"
+        case .resume: return "Resume"
+        case .play: return "Play"
+        case .replay: return "Replay"
+        case .stopAndListen, .finishAndListen: return "Stop & Listen"
+        case .cancel: return "Cancel"
+        case .closePlayback: return "Close and Stop Playback"
+        case .stopPlayback: return "Stop Playback"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .pause: return "pause.fill"
+        case .resume, .play: return "play.fill"
+        case .replay: return "arrow.counterclockwise"
+        case .stopAndListen, .stopPlayback: return "stop.fill"
+        case .finishAndListen: return "checkmark"
+        case .cancel, .closePlayback: return "xmark"
+        }
+    }
+}
+
+struct AudioPanelButton: View {
+    let control: AudioPanelAction
+    var primary = false
+    var showsTitle = false
+    var tint: Color = .white
+    var fill: Color = .white.opacity(0.065)
+    var preview = false
+    var action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovering = false
+
+    var body: some View {
+        if preview {
+            face(hovered: false, pressed: false)
+                .accessibilityHidden(true)
+                .allowsHitTesting(false)
+        } else {
+            Button(action: action) {
+                face(hovered: hovering, pressed: false)
+            }
+            .buttonStyle(PressStyle(face: { pressed in face(hovered: hovering, pressed: pressed) }))
+            .onHover { hovering = $0 }
+            .accessibilityLabel(control.title)
+            .help(control.title)
+            .opacity(enabled ? 1 : 0.4)
+        }
+    }
+
+    private func face(hovered: Bool, pressed: Bool) -> some View {
+        ZStack {
+            Capsule()
+                .fill(fill)
+                .overlay {
+                    Capsule().fill(.white.opacity(pressed ? 0.16 : hovered ? 0.09 : 0))
+                }
+                .overlay {
+                    Capsule().strokeBorder(.white.opacity(primary ? 0.07 : 0), lineWidth: 1)
+                }
+            if showsTitle {
+                Text(control.title).font(.system(size: 12, weight: .semibold))
+            } else {
+                Image(systemName: control.symbol)
+                    .font(.system(size: primary ? 16 : 12, weight: .semibold))
+            }
+        }
+        .foregroundStyle(tint)
+        .frame(width: primary ? nil : PanelMetrics.controlHeight, height: PanelMetrics.controlHeight)
+        .frame(maxWidth: primary ? .infinity : PanelMetrics.controlHeight)
+        .contentShape(Capsule())
+        .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
+    }
+
+    private struct PressStyle<Face: View>: ButtonStyle {
+        let face: (Bool) -> Face
+
+        func makeBody(configuration: Configuration) -> some View {
+            face(configuration.isPressed)
+        }
+    }
+}

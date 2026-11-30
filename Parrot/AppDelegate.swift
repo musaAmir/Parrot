@@ -637,7 +637,8 @@ final class ShortcutSnapshot: @unchecked Sendable {
         if settingsWindow == nil {
             let controller = ParrotSettingsController(audio: audioManager, permissions: permissionManager, updates: updates,
                 save: { [weak self] url in self?.saveRecording(url) },
-                resetPanels: { [weak self] in self?.resetPanelPositions() })
+                resetPanels: { [weak self] in self?.resetPanelPositions() },
+                stopPlayback: { [weak self] in self?.dismissPlaybackOverlay() })
             settingsController = controller
             settingsWindow = controller.window
             settingsWindow?.delegate = self

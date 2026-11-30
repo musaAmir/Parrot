@@ -16,18 +16,21 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
     private let updates: UpdateController
     private let save: (URL) -> Void
     private let resetPanels: () -> Void
+    private let stopPlayback: () -> Void
     private let navigation = NSTableView()
     private let scroll = NSScrollView()
     private var selected: Page = .general
     private var subscriptions = Set<AnyCancellable>()
-    private var seekSlider: NSSlider?
+    private var refreshPending = false
+    private var previewsPaused = false
     private let width: CGFloat = 512
     private static let cardColor = NSColor(name: nil) { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.04)
     }
 
-    init(audio: AudioManager, permissions: PermissionManager, updates: UpdateController, save: @escaping (URL) -> Void, resetPanels: @escaping () -> Void) {
+    init(audio: AudioManager, permissions: PermissionManager, updates: UpdateController, save: @escaping (URL) -> Void, resetPanels: @escaping () -> Void, stopPlayback: @escaping () -> Void) {
         self.audio = audio; self.permissions = permissions; self.updates = updates; self.save = save; self.resetPanels = resetPanels
+        self.stopPlayback = stopPlayback
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 640), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "General"; window.isReleasedWhenClosed = false
         window.toolbar = NSToolbar(identifier: "ParrotSettings")
@@ -61,15 +64,21 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
         split.addSplitViewItem(detailItem); window.contentViewController = split
         navigation.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
         window.setContentSize(NSSize(width: 800, height: 640)); window.center()
-        audio.$isRecording.removeDuplicates().dropFirst().sink { [weak self] _ in self?.refreshSoon() }.store(in: &subscriptions)
-        audio.$isPreparingToRecord.removeDuplicates().dropFirst().sink { [weak self] _ in self?.refreshSoon() }.store(in: &subscriptions)
-        audio.$isRecordingPaused.removeDuplicates().dropFirst().sink { [weak self] _ in self?.refreshSoon() }.store(in: &subscriptions)
-        audio.$isPlaying.removeDuplicates().dropFirst().sink { [weak self] _ in self?.refreshSoon() }.store(in: &subscriptions)
-        audio.$isPaused.removeDuplicates().dropFirst().sink { [weak self] _ in self?.refreshSoon() }.store(in: &subscriptions)
+        let recordingChanges = Publishers.MergeMany([
+            audio.$isRecording.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            audio.$isPreparingToRecord.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            audio.$isRecordingPaused.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher(),
+            audio.$playbackURL.removeDuplicates().dropFirst().map { _ in () }.eraseToAnyPublisher()
+        ])
+        recordingChanges.sink { [weak self] in
+            guard let self, self.selected == .recordings else { return }
+            self.refreshSoon()
+        }.store(in: &subscriptions)
         audio.$lastError.removeDuplicates().dropFirst().sink { [weak self] _ in self?.refreshSoon() }.store(in: &subscriptions)
-        audio.$playbackProgress.sink { [weak self] value in self?.seekSlider?.doubleValue = value }.store(in: &subscriptions)
         NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification).sink { [weak self] _ in
-            self?.permissions.refreshPermissions(); self?.render()
+            guard let self else { return }
+            self.permissions.refreshPermissions()
+            if self.selected != .appearance { self.refreshSoon() }
         }.store(in: &subscriptions)
         render()
     }
@@ -97,11 +106,18 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
         guard let page = Page(rawValue: navigation.selectedRow) else { return }
         window?.makeFirstResponder(navigation); selected = page; render()
     }
-    private func refreshSoon() { DispatchQueue.main.async { [weak self] in self?.render() } }
+    private func refreshSoon() {
+        guard !refreshPending else { return }
+        refreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.refreshPending = false
+            self.render()
+        }
+    }
     private func render() {
         guard isWindowLoaded else { return }
         let origin = scroll.contentView.bounds.origin
-        seekSlider = nil
         let content: NSStackView
         switch selected {
         case .general: content = general()
@@ -164,14 +180,14 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
     private func appearance() -> NSStackView {
         let stack = page()
         let previewSpacing: CGFloat = 6
-        let previews = NSHostingView(rootView: VStack(spacing: previewSpacing) {
-            RecordingIndicatorView(audioManager: audio, preview: true)
-            PlaybackIndicatorView(audioManager: audio, preview: true)
-        })
+        let previews = NSHostingView(rootView: PanelPreviews(
+            audio: audio, spacing: previewSpacing, paused: previewsPaused,
+            onStateChange: { [weak self] in self?.previewsPaused = $0 }
+        ))
         previews.widthAnchor.constraint(equalToConstant: width + 28).isActive = true
         let recordingSize = PanelMetrics.windowSize(for: PanelMetrics.recordingBody(controls: audio.showRecordingControls))
         let playbackSize = PanelMetrics.windowSize(for: PanelMetrics.playbackBody)
-        previews.heightAnchor.constraint(equalToConstant: recordingSize.height + playbackSize.height + previewSpacing).isActive = true
+        previews.heightAnchor.constraint(equalToConstant: recordingSize.height + playbackSize.height + PanelPreviews.pickerHeight + 2 * previewSpacing).isActive = true
         stack.addArrangedSubview(previews)
         let shape = SettingsPopup(frame: .zero, pullsDown: false)
         shape.addItems(withTitles: PanelShape.allCases.map(\.title))
@@ -183,7 +199,7 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
         }
         stack.addArrangedSubview(group("Panel style", [row(label("Shape"), shape), row(label("Position"), button("Reset Panel Positions") { [weak self] in self?.resetPanels() })],
             footer: [detail("Both panels use the same shape. Drag either panel by its grip to move it; positions are remembered separately.")]))
-        stack.addArrangedSubview(group("Recording panel", [toggle("Show pause and stop buttons", \.showRecordingControls, refresh: true)], footer: [detail("Pause keeps the take open. Stop finishes it and plays it back.")]))
+        stack.addArrangedSubview(group("Recording panel", [toggle("Show pause and stop buttons", \.showRecordingControls, refresh: true)], footer: [detail("Pause keeps the take open. Stop & Listen finishes the take and plays it back.")]))
         stack.addArrangedSubview(group("Playback panel", [toggle("Show playback controls", \.showPlaybackIndicator), slider("Dismiss after playback", \.overlayDismissDelay, range: 1...20) { "\(Int($0)) s" }], footer: [detail("Use the × button to close the panel and stop playback immediately.")]))
         stack.addArrangedSubview(group("Visibility", [toggle("Show in Dock", \.showDockIcon), toggle("Show in menu bar", \.showMenuBarIcon)], footer: [detail("At least one icon stays visible so you can always reopen Parrot.")]))
         return stack
@@ -228,31 +244,36 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
     }
     private func recordings() -> NSStackView {
         let stack = page()
-        let record = button(audio.isPreparingToRecord ? "Cancel" : (audio.isRecording ? "Stop & Listen" : "Record")) { [weak self] in
+        let record = button(audio.isPreparingToRecord ? AudioPanelAction.cancel.title : (audio.isRecording ? AudioPanelAction.stopAndListen.title : "Record")) { [weak self] in
             guard let self else { return }
             if self.audio.isRecording { self.audio.stopRecordingAndPlayback() } else { self.audio.startRecording() }
         }
-        let pause = button(audio.isRecordingPaused ? "Resume" : "Pause") { [weak self] in self?.audio.toggleRecordingPause() }
+        let pause = button((audio.isRecordingPaused ? AudioPanelAction.resume : .pause).title) { [weak self] in self?.audio.toggleRecordingPause() }
         pause.isEnabled = audio.isRecording && !audio.isPreparingToRecord
-        stack.addArrangedSubview(group("Recording", [row(label(audio.isPreparingToRecord ? "Starting after the cue…" : audio.isRecording ? (audio.isRecordingPaused ? "Recording paused" : "Recording in progress") : "Ready for your next take"), pause, record)]))
-        let takes = audio.recentRecordings().filter { !audio.isRecording || $0.url != audio.currentRecordingURL }
+        stack.addArrangedSubview(group("Recording", [row(label(audio.isPreparingToRecord ? "Starting…" : audio.isRecording ? (audio.isRecordingPaused ? "Recording paused" : "Recording in progress") : "Ready for your next take"), pause, record)]))
+        let recordingURL = audio.isRecording ? audio.currentRecordingURL : nil
+        let takes = audio.recentRecordings().filter { $0.url != recordingURL }
+        let loadedTake = audio.playbackURL
         var rows: [NSView] = []
         for take in takes {
-            let active = audio.currentRecordingURL == take.url && audio.isPlaying
-            let play = button(active && !audio.isPaused ? "Pause" : "Play") { [weak self] in
-                guard let self else { return }
-                if active { self.audio.togglePlayback() } else { self.audio.play(url: take.url) }
-            }; play.isEnabled = !audio.isRecording
             let name = vertical(spacing: 2)
             name.addArrangedSubview(label(take.createdAt.formatted(date: .abbreviated, time: .shortened)))
-            name.addArrangedSubview(detail(take.displayName + (active ? (audio.isPaused ? " · Paused" : " · Playing") : "")))
-            rows.append(row(name, play, button("Save…") { [weak self] in self?.save(take.url) }))
-            if active {
-                let slider = SettingsSlider(value: audio.playbackProgress, minValue: 0, maxValue: 1, target: nil, action: nil)
-                slider.target = slider; slider.action = NSSelectorFromString("invoke"); slider.isContinuous = true; slider.setAccessibilityLabel("Playback position")
-                slider.widthAnchor.constraint(equalToConstant: 350).isActive = true
-                slider.changed = { [weak self] in self?.audio.seek(to: $0) }; seekSlider = slider
-                rows.append(row(label("Position"), slider, button("Stop") { [weak self] in self?.audio.stopPlayback() }))
+            name.addArrangedSubview(detail(take.displayName))
+            let saveButton = button("Save…") { [weak self] in self?.save(take.url) }
+            if take.url == loadedTake {
+                let player = NSHostingView(rootView: PlaybackIndicatorView(
+                    audioManager: audio, libraryWidth: width, onClose: stopPlayback
+                ))
+                player.widthAnchor.constraint(equalToConstant: width).isActive = true
+                player.heightAnchor.constraint(equalToConstant: PanelMetrics.windowSize(for: PanelMetrics.playbackBody).height).isActive = true
+                let activeRow = vertical(spacing: 2)
+                activeRow.addArrangedSubview(row(name, saveButton))
+                activeRow.addArrangedSubview(player)
+                rows.append(activeRow)
+            } else {
+                let play = button(AudioPanelAction.play.title) { [weak self] in self?.audio.play(url: take.url) }
+                play.isEnabled = !audio.isRecording
+                rows.append(row(name, play, saveButton))
             }
         }
         if rows.isEmpty { rows = [row(detail("No finished takes yet. Record something to listen again or save a copy."))] }
@@ -379,4 +400,30 @@ private final class SettingsPopup: NSPopUpButton {
     override init(frame: NSRect, pullsDown: Bool) { super.init(frame: frame, pullsDown: pullsDown); target = self; action = #selector(invoke) }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @objc private func invoke() { changed?(indexOfSelectedItem) }
+}
+
+
+private struct PanelPreviews: View {
+    static let pickerHeight: CGFloat = 26
+    @ObservedObject var audio: AudioManager
+    let spacing: CGFloat
+    @State var paused: Bool
+    var onStateChange: (Bool) -> Void
+
+    var body: some View {
+        VStack(spacing: spacing) {
+            Picker("Preview state", selection: $paused) {
+                Text("Active").tag(false)
+                Text("Paused").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 180, height: Self.pickerHeight)
+            .onChange(of: paused) { _, paused in onStateChange(paused) }
+            RecordingIndicatorView(audioManager: audio, preview: true, previewPaused: paused)
+                .accessibilityHidden(true)
+            PlaybackIndicatorView(audioManager: audio, preview: true, previewPaused: paused)
+                .accessibilityHidden(true)
+        }
+    }
 }

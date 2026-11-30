@@ -52,11 +52,12 @@ class RecordingIndicatorWindow: FloatingPanelWindow {
 struct RecordingIndicatorView: View {
     @ObservedObject var audioManager: AudioManager
     var preview = false
+    var previewPaused = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let ink = Color(red: 1, green: 0.20, blue: 0.30)
     private let blue = Color(red: 0.10, green: 0.62, blue: 1)
-    private var paused: Bool { !preview && audioManager.isRecordingPaused }
+    private var paused: Bool { preview ? previewPaused : audioManager.isRecordingPaused }
     private var preparing: Bool { !preview && audioManager.isPreparingToRecord }
     private var controls: Bool { audioManager.showRecordingControls }
     private var remaining: Double { max(0, audioManager.maxRecordingDuration - audioManager.recordingDuration) }
@@ -87,38 +88,16 @@ struct RecordingIndicatorView: View {
                 if controls {
                     Spacer(minLength: 5)
                     HStack(spacing: 6) {
-                        Button {
+                        AudioPanelButton(control: paused ? .resume : .pause, primary: true,
+                                         showsTitle: paused, tint: ink, preview: preview) {
                             audioManager.toggleRecordingPause()
-                        } label: {
-                            ZStack {
-                                Capsule().fill(.white.opacity(0.055))
-                                    .overlay(Capsule().strokeBorder(.white.opacity(0.07)))
-                                if paused {
-                                    Text("Resume").font(.system(size: 12, weight: .semibold))
-                                } else {
-                                    Image(systemName: "pause.fill").font(.system(size: 17, weight: .bold))
-                                }
-                            }
-                            .foregroundStyle(ink)
                         }
-                        .accessibilityLabel(paused ? "Resume recording" : "Pause recording")
-                        .help(paused ? "Resume recording" : "Pause recording")
-                        .disabled(preparing || preview)
-                        Button {
+                        .disabled(preparing)
+                        AudioPanelButton(control: preparing ? .cancel : paused ? .finishAndListen : .stopAndListen,
+                                         fill: paused ? blue : .white.opacity(0.065), preview: preview) {
                             audioManager.stopRecordingAndPlayback()
-                        } label: {
-                            ZStack {
-                                Circle().fill(paused ? blue : Color.white.opacity(0.065))
-                                Image(systemName: paused ? "checkmark" : "stop.fill")
-                                    .font(.system(size: paused ? 15 : 10, weight: .bold))
-                            }
-                            .frame(width: paused ? 34 : 28, height: paused ? 34 : 28)
                         }
-                        .accessibilityLabel("Stop recording and listen")
-                        .help("Stop recording and listen")
-                        .disabled(preview)
                     }
-                    .buttonStyle(.plain)
                     .frame(height: PanelMetrics.controlHeight)
                 }
             }

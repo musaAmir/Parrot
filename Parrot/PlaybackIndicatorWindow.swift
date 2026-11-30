@@ -30,29 +30,37 @@ class PlaybackIndicatorWindow: FloatingPanelWindow {
 struct PlaybackIndicatorView: View {
     @ObservedObject var audioManager: AudioManager
     var preview = false
+    var previewPaused = false
+    var libraryWidth: CGFloat?
     var onInteraction: ((Bool) -> Void)?
     var onClose: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let blue = Color(red: 0.34, green: 0.72, blue: 1)
-    private var playing: Bool { preview || (audioManager.isPlaying && !audioManager.isPaused) }
+    private var playing: Bool { preview ? !previewPaused : audioManager.isPlaying && !audioManager.isPaused }
     private var progress: Double { preview ? 0.35 : audioManager.playbackProgress }
     private var duration: TimeInterval { preview ? 24 : audioManager.playbackDuration }
     private var seconds: Int { Int((progress * duration).rounded(.down)) }
 
     var body: some View {
+        let bodyWidth = libraryWidth.map { $0 - 2 * PanelMetrics.inset } ?? PanelMetrics.playbackBody.width
+        let waveformWidth = bodyWidth - 45 - 145
         HStack(spacing: 15) {
             PlaybackTrace(url: preview ? nil : audioManager.playbackURL, progress: progress,
                           duration: duration, preview: preview, playing: playing, accent: blue,
-                          onSeek: audioManager.seek(to:), onInteraction: onInteraction)
-                .frame(width: PanelMetrics.waveformSize, height: PanelMetrics.waveformSize)
+                          onSeek: audioManager.seek(to:), onInteraction: onInteraction,
+                          peakCount: libraryWidth == nil ? 35 : 90)
+                .frame(width: waveformWidth, height: PanelMetrics.waveformSize)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
                     Text(playing ? "Playback" : progress >= 1 ? "Finished" : "Paused")
                         .font(.system(size: 13, weight: .semibold))
                     Spacer(minLength: 0)
-                    PanelDragHandle().frame(width: 16, height: 22).allowsHitTesting(!preview)
+                    if libraryWidth == nil {
+                        PanelDragHandle().frame(width: 16, height: 22).allowsHitTesting(!preview)
+                    }
                 }
+                .frame(height: 22)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(Self.time(seconds))
                         .font(.system(size: 31, weight: .semibold))
@@ -69,47 +77,25 @@ struct PlaybackIndicatorView: View {
 
                 Spacer(minLength: 5)
                 HStack(spacing: 6) {
-                    roundButton("arrow.counterclockwise", label: "Replay recording") {
+                    AudioPanelButton(control: .replay, preview: preview) {
                         audioManager.replayRecording()
                         onInteraction?(false)
                     }
-                    Button {
+                    AudioPanelButton(control: playing ? .pause : .play, primary: true, tint: blue, preview: preview) {
                         audioManager.togglePlayback()
                         onInteraction?(false)
-                    } label: {
-                        Image(systemName: playing ? "pause.fill" : "play.fill")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(blue)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(.white.opacity(0.055), in: Capsule())
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.07)))
-                            .contentShape(Capsule())
                     }
-                    .accessibilityLabel(playing ? "Pause playback" : "Play recording")
-                    .help(playing ? "Pause playback" : "Play recording")
-                    roundButton("xmark", label: "Close panel and stop playback") { onClose?() }
+                    AudioPanelButton(control: libraryWidth == nil ? .closePlayback : .stopPlayback, preview: preview) {
+                        onClose?()
+                    }
                 }
-                .buttonStyle(.plain)
                 .frame(height: PanelMetrics.controlHeight)
-                .disabled(preview)
             }
             .frame(maxWidth: .infinity)
         }
         .padding(15)
-        .frame(width: PanelMetrics.playbackBody.width, height: PanelMetrics.playbackBody.height)
+        .frame(width: bodyWidth, height: PanelMetrics.playbackBody.height)
         .modifier(PanelChrome(shape: audioManager.panelShape))
-    }
-
-    private func roundButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 10, weight: .bold))
-                .frame(width: 28, height: 28)
-                .background(.white.opacity(0.065), in: Circle())
-                .contentShape(Circle())
-        }
-        .accessibilityLabel(label)
-        .help(label)
     }
 
     private static func time(_ seconds: Int) -> String {
@@ -126,8 +112,9 @@ private struct PlaybackTrace: View {
     let accent: Color
     let onSeek: (Double) -> Void
     let onInteraction: ((Bool) -> Void)?
+    let peakCount: Int
     @State private var waveform: (url: URL, peaks: [Float])?
-    @GestureState private var scrubbing = false
+    @State private var scrubbing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let gutter: CGFloat = 6
@@ -145,12 +132,6 @@ private struct PlaybackTrace: View {
         GeometryReader { geometry in
             let width = geometry.size.width - 2 * Self.gutter
             let position = progress * width
-            let gesture = DragGesture(minimumDistance: 0)
-                .updating($scrubbing) { _, state, _ in state = true }
-                .onChanged { value in
-                    onInteraction?(true)
-                    onSeek(min(1, max(0, (value.location.x - Self.gutter) / width)))
-                }
             ZStack {
                 WaveformWell()
                 ZStack(alignment: .leading) {
@@ -164,12 +145,17 @@ private struct PlaybackTrace: View {
                 .animation(playing && !scrubbing && !reduceMotion ? .linear(duration: 0.05) : nil,
                            value: progress)
             }
-            .contentShape(Rectangle())
-            .gesture(gesture, including: preview ? .none : .all)
+            .overlay {
+                if !preview {
+                    WaveformScrubber(gutter: Self.gutter, onSeek: onSeek) { active in
+                        scrubbing = active
+                        onInteraction?(active)
+                    }
+                    .accessibilityHidden(true)
+                }
+            }
         }
-        .onChange(of: scrubbing) { _, active in
-            if !active { onInteraction?(false) }
-        }
+        .accessibilityElement(children: .ignore)
         .accessibilityHidden(preview)
         .accessibilityLabel("Playback position")
         .accessibilityValue("\(Int(progress * duration)) of \(Int(duration)) seconds")
@@ -186,7 +172,7 @@ private struct PlaybackTrace: View {
         .help("Drag to scrub through the recording")
         .task(id: url) {
             guard let url else { waveform = nil; return }
-            let reader = Task.detached(priority: .utility) { PlaybackWaveform.peaks(from: url) }
+            let reader = Task.detached(priority: .utility) { PlaybackWaveform.peaks(from: url, count: peakCount) }
             let peaks = await withTaskCancellationHandler {
                 await reader.value
             } onCancel: {
@@ -217,15 +203,70 @@ private struct PlaybackTrace: View {
     }
 }
 
+// Native mouse tracking also works when the waveform is inside the Settings scroll view.
+private struct WaveformScrubber: NSViewRepresentable {
+    let gutter: CGFloat
+    let onSeek: (Double) -> Void
+    let onInteraction: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Track { Track() }
+
+    func updateNSView(_ view: Track, context: Context) {
+        view.gutter = gutter
+        view.onSeek = onSeek
+        view.onInteraction = onInteraction
+    }
+
+    final class Track: NSView {
+        var gutter: CGFloat = 0
+        var onSeek: ((Double) -> Void)?
+        var onInteraction: ((Bool) -> Void)?
+        private var tracking = false
+
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+
+        override func mouseDown(with event: NSEvent) {
+            tracking = true
+            onInteraction?(true)
+            seek(event)
+        }
+
+        override func mouseDragged(with event: NSEvent) { seek(event) }
+
+        override func mouseUp(with event: NSEvent) {
+            seek(event)
+            tracking = false
+            onInteraction?(false)
+        }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if newWindow == nil && tracking {
+                tracking = false
+                let finish = onInteraction
+                DispatchQueue.main.async { finish?(false) }
+            }
+        }
+
+        private func seek(_ event: NSEvent) {
+            let width = bounds.width - 2 * gutter
+            guard width > 0 else { return }
+            let x = convert(event.locationInWindow, from: nil).x
+            onSeek?(min(1, max(0, (x - gutter) / width)))
+        }
+    }
+}
+
 private enum PlaybackWaveform {
     /// Read in bounded chunks and collect equally spaced peak levels without starting audio output.
-    static func peaks(from url: URL) -> [Float] {
+    static func peaks(from url: URL, count requestedCount: Int) -> [Float] {
         guard let file = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false),
               let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 8192) else { return [] }
 
         let length = file.length
         guard length > 0 else { return [] }
-        let count = min(35, Int(length))
+        let count = min(requestedCount, Int(length))
         var peaks = [Float](repeating: 0, count: count)
         do {
             for index in peaks.indices {
