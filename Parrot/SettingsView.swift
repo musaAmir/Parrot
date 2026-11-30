@@ -168,7 +168,7 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
             PlaybackIndicatorView(audioManager: audio, preview: true)
         })
         previews.widthAnchor.constraint(equalToConstant: width + 28).isActive = true
-        previews.heightAnchor.constraint(equalToConstant: 150).isActive = true
+        previews.heightAnchor.constraint(equalToConstant: PanelMetrics.recordingBody(controls: audio.showRecordingControls).height + PanelMetrics.height + 4 * PanelMetrics.inset + 6).isActive = true
         stack.addArrangedSubview(previews)
         let shape = SettingsPopup(frame: .zero, pullsDown: false)
         shape.addItems(withTitles: PanelShape.allCases.map(\.title))

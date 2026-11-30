@@ -6,9 +6,14 @@ enum PanelMetrics {
     static let height: CGFloat = 52
     static let inset: CGFloat = 8
     static let playbackWidth: CGFloat = 384
-    static func recordingWidth(controls: Bool) -> CGFloat { controls ? 336 : 224 }
+    static func recordingBody(controls: Bool) -> CGSize {
+        controls ? CGSize(width: 296, height: 136) : CGSize(width: 232, height: 92)
+    }
+    static func windowSize(for body: CGSize) -> CGSize {
+        CGSize(width: body.width + inset * 2, height: body.height + inset * 2)
+    }
     static func windowSize(bodyWidth: CGFloat) -> CGSize {
-        CGSize(width: bodyWidth + inset * 2, height: height + inset * 2)
+        windowSize(for: CGSize(width: bodyWidth, height: height))
     }
 }
 
@@ -81,14 +86,14 @@ class FloatingPanelWindow: NSPanel {
         contentView = hosting
     }
 
-    func resizePanel(bodyWidth: CGFloat) {
+    func resizePanel(to size: CGSize) {
         let center = CGPoint(x: frame.midX, y: frame.midY)
         let screen = targetScreen(for: center)?.visibleFrame ?? frame
-        place(PanelPlacement.resized(frame, to: PanelMetrics.windowSize(bodyWidth: bodyWidth), screen: screen))
+        place(PanelPlacement.resized(frame, to: size, screen: screen))
     }
 
     func finishDragging() {
-        resizePanel(bodyWidth: frame.width - PanelMetrics.inset * 2)
+        resizePanel(to: frame.size)
         saveCenter()
     }
 
