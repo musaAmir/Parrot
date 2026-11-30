@@ -163,12 +163,15 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
     }
     private func appearance() -> NSStackView {
         let stack = page()
-        let previews = NSHostingView(rootView: VStack(spacing: 6) {
+        let previewSpacing: CGFloat = 6
+        let previews = NSHostingView(rootView: VStack(spacing: previewSpacing) {
             RecordingIndicatorView(audioManager: audio, preview: true)
             PlaybackIndicatorView(audioManager: audio, preview: true)
         })
         previews.widthAnchor.constraint(equalToConstant: width + 28).isActive = true
-        previews.heightAnchor.constraint(equalToConstant: PanelMetrics.recordingBody(controls: audio.showRecordingControls).height + PanelMetrics.height + 4 * PanelMetrics.inset + 6).isActive = true
+        let recordingSize = PanelMetrics.windowSize(for: PanelMetrics.recordingBody(controls: audio.showRecordingControls))
+        let playbackSize = PanelMetrics.windowSize(for: PanelMetrics.playbackBody)
+        previews.heightAnchor.constraint(equalToConstant: recordingSize.height + playbackSize.height + previewSpacing).isActive = true
         stack.addArrangedSubview(previews)
         let shape = SettingsPopup(frame: .zero, pullsDown: false)
         shape.addItems(withTitles: PanelShape.allCases.map(\.title))

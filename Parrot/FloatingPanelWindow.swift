@@ -3,17 +3,15 @@ import SwiftUI
 import Combine
 
 enum PanelMetrics {
-    static let height: CGFloat = 52
     static let inset: CGFloat = 8
-    static let playbackWidth: CGFloat = 384
+    static let playbackBody = CGSize(width: 296, height: 136)
+    static let waveformSize: CGFloat = 106
+    static let controlHeight: CGFloat = 34
     static func recordingBody(controls: Bool) -> CGSize {
         controls ? CGSize(width: 296, height: 136) : CGSize(width: 232, height: 92)
     }
     static func windowSize(for body: CGSize) -> CGSize {
         CGSize(width: body.width + inset * 2, height: body.height + inset * 2)
-    }
-    static func windowSize(bodyWidth: CGFloat) -> CGSize {
-        windowSize(for: CGSize(width: bodyWidth, height: height))
     }
 }
 
@@ -181,34 +179,46 @@ struct PanelDragHandle: NSViewRepresentable {
 }
 
 struct PanelChrome: ViewModifier {
-    @ObservedObject var audioManager: AudioManager
+    let shape: PanelShape
+
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: audioManager.panelShape.cornerRadius, style: .continuous)
+        let outline = RoundedRectangle(cornerRadius: shape.cornerRadius, style: .continuous)
         content
-            .background(.ultraThinMaterial, in: shape)
-            .overlay(shape.stroke(.primary.opacity(0.12), lineWidth: 0.75))
-            .shadow(color: .black.opacity(0.18), radius: 5, y: 2)
+            .foregroundStyle(.white)
+            .environment(\.colorScheme, .dark)
+            .background(
+                LinearGradient(colors: [Color(white: 0.105), Color(white: 0.055)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                in: outline
+            )
+            .overlay(outline.strokeBorder(.white.opacity(0.14), lineWidth: 1).allowsHitTesting(false))
+            .shadow(color: .black.opacity(0.32), radius: 5, y: 2)
             .padding(PanelMetrics.inset)
     }
 }
 
-struct PanelIconButton: View {
-    let symbol: String
-    let label: String
-    var action: () -> Void
-    @Environment(\.isEnabled) private var enabled
+struct WaveformWell: View {
     var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.primary)
-                .frame(width: 28, height: 28)
-                .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 8))
-                .contentShape(Rectangle())
+        let outline = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        outline.fill(Color(white: 0.025))
+            .overlay(outline.strokeBorder(.white.opacity(0.045)))
+    }
+}
+
+struct WaveformPlayhead: View {
+    let color: Color
+
+    var body: some View {
+        ZStack {
+            Rectangle().fill(color).frame(width: 1)
+            VStack(spacing: 0) {
+                Circle().fill(color).frame(width: 5, height: 5)
+                Spacer(minLength: 0)
+                Circle().fill(color).frame(width: 5, height: 5)
+            }
+            .padding(.vertical, -2.5)
         }
-        .buttonStyle(.plain)
-        .opacity(enabled ? 1 : 0.4)
-        .accessibilityLabel(label)
-        .help(label)
+        .frame(width: 5)
+        .shadow(color: color.opacity(0.32), radius: 4)
     }
 }

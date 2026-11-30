@@ -109,6 +109,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     @Published var isPaused = false
     @Published var hasSoundStarted = false
     @Published var playbackProgress: Double = 0.0
+    @Published private(set) var playbackURL: URL?
 
     // Enable/disable flags for each mode
     @Published var holdModeEnabled: Bool = true
@@ -537,6 +538,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
             }
 
             audioPlayer = player
+            playbackURL = url
             isPlaying = true
             isPaused = false
             hasSoundStarted = false
@@ -587,15 +589,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         // The file stays put so the overlay can replay it, and so it can be saved.
     }
 
-    var playbackTimeLabel: String {
-        guard let player = audioPlayer else { return "0:00 / 0:00" }
-        func time(_ seconds: TimeInterval) -> String {
-            let value = max(0, Int(seconds.isFinite ? seconds : 0))
-            return String(format: "%d:%02d", value / 60, value % 60)
-        }
-        let elapsed = !isPlaying && playbackProgress >= 1 ? player.duration : player.currentTime
-        return "\(time(elapsed)) / \(time(player.duration))"
-    }
+    var playbackDuration: TimeInterval { audioPlayer?.duration ?? 0 }
 
     func togglePlayback() {
         guard let player = audioPlayer else { return }
@@ -604,6 +598,10 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
             isPaused = true
             stopPlaybackTimer()  // Stop timer when paused to save energy
         } else {
+            if !isPlaying && playbackProgress >= 1 {
+                replayRecording()
+                return
+            }
             guard player.play() else { lastError = "Playback couldn’t resume."; return }
             isPlaying = true
             isPaused = false
@@ -612,7 +610,8 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     }
 
     func seek(to progress: Double) {
-        guard let player = audioPlayer else { return }
+        guard let player = audioPlayer, progress.isFinite else { return }
+        let progress = min(1, max(0, progress))
         let newTime = player.duration * progress
         player.currentTime = newTime
         playbackProgress = progress
@@ -626,7 +625,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     func replayRecording() {
         guard let player = audioPlayer else { return }
         player.currentTime = 0
-        player.play()
+        guard player.play() else { lastError = "Playback couldn’t restart."; return }
         isPlaying = true
         isPaused = false
         playbackProgress = 0.0
@@ -644,6 +643,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         playbackProgress = 0.0
         audioPlayer?.stop()
         audioPlayer = nil
+        playbackURL = nil
         restoreDefaultDevices()
     }
 

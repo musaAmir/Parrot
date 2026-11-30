@@ -135,8 +135,12 @@ final class ShortcutSnapshot: @unchecked Sendable {
         recordingIndicatorWindow = RecordingIndicatorWindow(audioManager: audioManager, appDelegate: self)
         playbackIndicatorWindow = PlaybackIndicatorWindow(audioManager: audioManager)
         playbackIndicatorWindow?.onClose = { [weak self] in self?.dismissPlaybackOverlay() }
-        playbackIndicatorWindow?.onReplay = { [weak self] in
-            self?.resetOverlayDismissTimer()
+        playbackIndicatorWindow?.onInteraction = { [weak self] scrubbing in
+            guard let self else { return }
+            self.resetOverlayDismissTimer()
+            if !scrubbing && !self.audioManager.isPlaying {
+                self.startOverlayDismissTimer()
+            }
         }
     }
 
@@ -159,7 +163,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
 
     func startOverlayDismissTimer() {
         // Only start timer if overlay was shown
-        guard playbackOverlayShown else { return }
+        guard playbackOverlayShown, playbackIndicatorWindow?.isScrubbing != true else { return }
 
         overlayDismissTimer?.invalidate()
         overlayDismissTimer = Timer.scheduledTimer(withTimeInterval: audioManager.overlayDismissDelay, repeats: false) { [weak self] _ in

@@ -64,11 +64,11 @@ struct RecordingIndicatorView: View {
 
     var body: some View {
         let size = PanelMetrics.recordingBody(controls: controls)
-        let shape = RoundedRectangle(cornerRadius: audioManager.panelShape.cornerRadius, style: .continuous)
         let seconds = preview ? 12 : (countdown ? Int(ceil(remaining)) : Int(audioManager.recordingDuration))
+        let waveformSize = controls ? PanelMetrics.waveformSize : 64
         HStack(spacing: controls ? 15 : 12) {
             RecordingTrace(audio: audioManager, preview: preview, paused: paused, ink: ink, cursor: paused ? blue : ink)
-                .frame(width: controls ? 106 : 64, height: controls ? 106 : 64)
+                .frame(width: waveformSize, height: waveformSize)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
                     Text(preparing ? "Starting…" : paused ? "Paused" : "Recording")
@@ -119,7 +119,7 @@ struct RecordingIndicatorView: View {
                         .disabled(preview)
                     }
                     .buttonStyle(.plain)
-                    .frame(height: 34)
+                    .frame(height: PanelMetrics.controlHeight)
                 }
             }
             .frame(maxWidth: .infinity)
@@ -127,12 +127,7 @@ struct RecordingIndicatorView: View {
         .padding(.horizontal, 15)
         .padding(.vertical, controls ? 15 : 12)
         .frame(width: size.width, height: size.height)
-        .foregroundStyle(.white)
-        .environment(\.colorScheme, .dark)
-        .background(LinearGradient(colors: [Color(white: 0.105), Color(white: 0.055)], startPoint: .topLeading, endPoint: .bottomTrailing), in: shape)
-        .overlay(shape.strokeBorder(.white.opacity(0.14), lineWidth: 1))
-        .shadow(color: .black.opacity(0.32), radius: 5, y: 2)
-        .padding(PanelMetrics.inset)
+        .modifier(PanelChrome(shape: audioManager.panelShape))
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: paused)
     }
 }
@@ -149,10 +144,8 @@ private struct RecordingTrace: View {
     private static let example = [0.68, 0.32, 0.26, 0.37, 0.14, 0.6, 0.81, 0.11, 0.04, 0.07, 0.14, 0.1, 0.34, 0.76, 0.44, 0.17, 0.28, 0.58]
 
     var body: some View {
-        let well = RoundedRectangle(cornerRadius: 12, style: .continuous)
         ZStack {
-            well.fill(Color(white: 0.025))
-                .overlay(well.strokeBorder(.white.opacity(0.045)))
+            WaveformWell()
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: preview || paused || reduceMotion)) { time in
                 Canvas { context, size in
                     let levels = preview ? Self.example : samples
@@ -168,18 +161,7 @@ private struct RecordingTrace: View {
                     context.stroke(trace, with: .color(ink), lineWidth: 1.2)
                 }
             }
-            GeometryReader { proxy in
-                let height = proxy.size.height
-                Path { path in
-                    path.move(to: CGPoint(x: proxy.size.width / 2, y: 0))
-                    path.addLine(to: CGPoint(x: proxy.size.width / 2, y: height))
-                }.stroke(cursor, lineWidth: 1)
-                ForEach([CGFloat.zero, height], id: \.self) { y in
-                    Circle().fill(cursor).frame(width: 5, height: 5)
-                        .position(x: proxy.size.width / 2, y: y)
-                }
-            }
-            .shadow(color: cursor.opacity(0.32), radius: 4)
+            WaveformPlayhead(color: cursor)
         }
         .accessibilityHidden(true)
         .onReceive(audio.$recordingLevel) { level in
