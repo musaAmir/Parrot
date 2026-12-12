@@ -405,7 +405,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
 
     func applicationWillTerminate(_ notification: Notification) {
         // Never leave the user's machine routed to a device we borrowed.
-        audioManager.cancelRecording()
+        audioManager.stopRecordingWithoutPlayback(discardTake: false)
         audioManager.stopPlayback()
         audioManager.saveSettings()
         if let eventTap { CFMachPortInvalidate(eventTap) }
@@ -502,7 +502,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
             MainActor.assumeIsolated {
                 self?.shortcutPresses.reset()
                 self?.toggleShortcutHoldTimer?.invalidate()
-                self?.audioManager.cancelRecording()
+                self?.audioManager.stopRecordingWithoutPlayback(discardTake: false)
                 self?.audioManager.stopPlayback()
             }
         }

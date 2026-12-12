@@ -73,6 +73,83 @@ import AppKit
         XCTAssertNotNil(manager.lastError)
     }
 
+    func testCancelledTakeIsNotOfferedForPlaybackOrSaving() throws {
+        for keep in [true, false] {
+            let (manager, recorder, feedback) = try cueFixture()
+            manager.keepRecordings = keep
+            manager.startRecording()
+            let partial = try XCTUnwrap(manager.currentRecordingURL)
+            recorder.currentTime = 1.5
+            manager.toggleRecordingPause()
+            manager.cancelRecording()
+
+            XCTAssertFalse(manager.isRecording)
+            XCTAssertFalse(manager.isRecordingPaused)
+            XCTAssertEqual(manager.recordingDuration, 0)
+            XCTAssertNil(recorder.delegate)
+            XCTAssertNil(manager.currentRecordingURL)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+            XCTAssertTrue(manager.recentRecordings().isEmpty)
+            XCTAssertNil(feedback.completion)
+            XCTAssertEqual(feedback.cues, [.start])
+            XCTAssertTrue(manager.playedURLs.isEmpty)
+        }
+    }
+
+    func testCancellingAnotherTakePreservesFinishedHistory() throws {
+        let (manager, _, _) = try cueFixture()
+        manager.startRecording()
+        let finished = try XCTUnwrap(manager.currentRecordingURL)
+        manager.stopRecordingAndPlayback()
+        manager.cancelRecording() // A late cancellation must not discard the completed take.
+        XCTAssertEqual(manager.currentRecordingURL, finished)
+
+        manager.startRecording()
+        manager.cancelRecording()
+        let recent = manager.recentRecordings().map { $0.url.resolvingSymlinksInPath() }
+        XCTAssertEqual(recent, [finished.resolvingSymlinksInPath()])
+        XCTAssertNil(manager.currentRecordingURL)
+    }
+
+    func testSleepOrQuitFinishesPausedTakeWithoutPlayback() throws {
+        let (manager, recorder, feedback) = try cueFixture()
+        manager.startRecording()
+        let take = try XCTUnwrap(manager.currentRecordingURL)
+        manager.toggleRecordingPause()
+        manager.stopRecordingWithoutPlayback(discardTake: false)
+        XCTAssertFalse(manager.isRecording)
+        XCTAssertFalse(manager.isRecordingPaused)
+        XCTAssertEqual(recorder.stops, 1)
+        XCTAssertEqual(manager.currentRecordingURL, take)
+        XCTAssertEqual(feedback.cues, [.start])
+        XCTAssertNil(feedback.completion)
+        XCTAssertTrue(manager.playedURLs.isEmpty)
+    }
+
+    func testInterruptedCaptureDiscardsPartialFileAndAllowsRetry() throws {
+        let (manager, recorder, feedback) = try cueFixture()
+        manager.startRecording()
+        let partial = try XCTUnwrap(manager.currentRecordingURL)
+        manager.recordingDidFinish(recorder, successfully: false)
+
+        XCTAssertFalse(manager.isRecording)
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertNil(manager.currentRecordingURL)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: partial.path))
+        XCTAssertTrue(manager.recentRecordings().isEmpty)
+        XCTAssertEqual(feedback.cues, [.start])
+
+        manager.startRecording()
+        XCTAssertNil(manager.lastError)
+        let retry = try XCTUnwrap(manager.currentRecordingURL)
+        manager.recordingDidFinish(TestRecordingSession(), successfully: false)
+        XCTAssertTrue(manager.isRecording, "An unrelated callback must not cancel the new take")
+        manager.recordingDidFinish(recorder, successfully: true)
+        manager.cancelRecording()
+        XCTAssertEqual(manager.currentRecordingURL, retry)
+        XCTAssertEqual(feedback.cues, [.start, .start, .stop])
+    }
+
     func testLateStartSoundCallbackCannotRestartStoppedOrNewTake() throws {
         let (manager, recorder, feedback) = try cueFixture()
         defer { manager.cancelRecording() }

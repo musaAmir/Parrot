@@ -253,12 +253,19 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
     private func recordings() -> NSStackView {
         let stack = page()
         let recordTitle: String
+        let status: String
         if audio.isPreparingToRecord {
             recordTitle = AudioPanelAction.cancel.title
+            status = "Starting…"
         } else if audio.isRecording {
             recordTitle = AudioPanelAction.stopAndListen.title
+            status = audio.isRecordingPaused ? "Recording paused" : "Recording in progress"
+        } else if permissions.microphoneStatus == .denied {
+            recordTitle = "Open Microphone Settings"
+            status = "Microphone access denied"
         } else {
-            recordTitle = permissions.microphoneStatus == .denied ? "Open Microphone Settings" : "Record"
+            recordTitle = "Record"
+            status = permissions.microphoneStatus == .granted ? "Ready for your next take" : "Microphone access required"
         }
         let record = button(recordTitle) { [weak self] in
             guard let self else { return }
@@ -266,7 +273,7 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
         }
         let pause = button((audio.isRecordingPaused ? AudioPanelAction.resume : .pause).title) { [weak self] in self?.audio.toggleRecordingPause() }
         pause.isEnabled = audio.isRecording && !audio.isPreparingToRecord
-        stack.addArrangedSubview(group("Recording", [row(label(audio.isPreparingToRecord ? "Starting…" : audio.isRecording ? (audio.isRecordingPaused ? "Recording paused" : "Recording in progress") : "Ready for your next take"), pause, record)]))
+        stack.addArrangedSubview(group("Recording", [row(label(status), pause, record)]))
         let recordingURL = audio.isRecording ? audio.currentRecordingURL : nil
         let takes = audio.recentRecordings().filter { $0.url != recordingURL }
         let loadedTake = audio.playbackURL

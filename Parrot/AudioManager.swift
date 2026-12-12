@@ -458,18 +458,24 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
 
     func audioRecorderDidFinishRecording(_ recorder: AVAudioRecorder, successfully flag: Bool) {
         DispatchQueue.main.async { [weak self, weak recorder] in
-            guard let self, let recorder, self.audioRecorder === recorder, self.isRecording else { return }
-            self.stopRecordingTimer()
-            self.audioRecorder = nil
-            self.isRecordingPaused = false
-            self.isRecording = false
-            self.restoreDefaultDevices()
-            if flag {
-                self.finishTakeAndSchedulePlayback()
-            } else {
-                self.lastError = "The recording was interrupted and couldn’t be completed."
-            }
+            guard let recorder else { return }
+            self?.recordingDidFinish(recorder, successfully: flag)
         }
+    }
+
+    func recordingDidFinish(_ recorder: RecordingSession, successfully flag: Bool) {
+        guard audioRecorder === recorder, isRecording else { return }
+        guard flag else {
+            cancelRecording()
+            lastError = "The recording was interrupted and couldn’t be completed."
+            return
+        }
+        stopRecordingTimer()
+        audioRecorder = nil
+        isRecordingPaused = false
+        isRecording = false
+        restoreDefaultDevices()
+        finishTakeAndSchedulePlayback()
     }
 
     func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
@@ -495,13 +501,25 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         }
     }
 
-    /// Sleep and termination must never start a delayed playback or leave the mic open.
     func cancelRecording() {
+        stopRecordingWithoutPlayback(discardTake: true)
+    }
+
+    /// Sleep and quit finish the file silently. Explicit cancellation and
+    /// recorder failures discard only the unfinished take.
+    func stopRecordingWithoutPlayback(discardTake: Bool) {
         feedbackSounds.cancel()
         isPreparingToRecord = false
         playbackScheduler.cancel()
         audioRecorder?.delegate = nil
         audioRecorder?.stop()
+        if discardTake, audioRecorder != nil {
+            recordingDuration = 0
+            if let url = recordedFileURL {
+                recordedFileURL = nil
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
         audioRecorder = nil
         stopRecordingTimer()
         isRecordingPaused = false
