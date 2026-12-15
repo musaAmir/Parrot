@@ -2,7 +2,7 @@
 
 https://musaamir.github.io/Parrot/
 
-The static site lives in `docs/index.html`, `docs/styles.css`, `docs/app.js`, `docs/voice-demo.js`, and `docs/assets/`. It shares PodsBar’s palette, typography, spacing, and 76/64 px header heights. The browser preview requests the visitor’s microphone only after a button press, records up to 30 seconds, then plays the take back locally. No audio is uploaded, persisted, or sent to analytics. Leaving the tab, clearing, or starting a new take releases the old recording. The microphone stops before playback. Native autoplay restrictions fall back to an explicit Play button.
+The static site lives in `docs/index.html`, `docs/styles.css`, `docs/app.js`, `docs/voice-demo.js`, and `docs/assets/`. It shares Hush’s dark palette, system typography, and layout. The demo’s recording and playback panels mirror the app’s overlays (`FloatingPanelWindow.swift`, `RecordingIndicatorWindow.swift`, `PlaybackIndicatorWindow.swift`); update them together when the overlay changes. Bump the `?v=` query on `styles.css` and `app.js` in `index.html` when either changes, so returning visitors get the new files. The browser preview requests the visitor’s microphone only after a button press, records up to 30 seconds, then plays the take back locally. No audio is uploaded, persisted, or sent to analytics. Leaving the tab, clearing, or starting a new take releases the old recording. The microphone stops before playback. Native autoplay restrictions fall back to an explicit Play button.
 
 Preview from the repository root:
 
