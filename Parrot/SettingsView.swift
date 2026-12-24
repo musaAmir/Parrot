@@ -247,7 +247,7 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
     private func audioPage() -> NSStackView {
         let stack = page()
         stack.addArrangedSubview(group("Devices", [device("Microphone", devices: audio.getAvailableInputDevices(), key: \.selectedInputDeviceUID), device("Playback output", devices: audio.getAvailableOutputDevices(), key: \.selectedOutputDeviceID), row(label("Connected devices"), button("Refresh") { [weak self] in self?.render() })]))
-        stack.addArrangedSubview(group("Playback", [slider("Playback delay", \.playbackDelay, range: 0...5) { String(format: "%.1f s", $0) }, slider("Volume", \.playbackVolume, range: 0...1) { "\(Int($0 * 100))%" }], footer: [detail("Playback delay is the wait before listening to a finished take. It does not delay the start of recording.")]))
+        stack.addArrangedSubview(group("Playback", [slider("Playback delay", \.playbackDelay, range: 0...5) { String(format: "%.1f s", $0) }, slider("Volume", \.playbackVolume, range: 0...1) { "\(Int($0 * 100))%" }, slider("Speed", \.playbackSpeed, range: AudioManager.playbackSpeeds) { String(format: "%.2f×", $0) }], footer: [detail("Playback delay is the wait before listening to a finished take. It does not delay the start of recording. Changing the speed keeps the pitch of your voice.")]))
         return stack
     }
     private func recordings() -> NSStackView {
@@ -283,6 +283,12 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
             name.addArrangedSubview(label(take.createdAt.formatted(date: .abbreviated, time: .shortened)))
             name.addArrangedSubview(detail(take.displayName))
             let saveButton = button("Save…") { [weak self] in self?.save(take.url) }
+            let deleteButton = button("Delete") { [weak self] in
+                self?.audio.deleteRecording(take.url)
+                self?.refreshSoon()
+            }
+            deleteButton.toolTip = "Move this take to the Trash"
+            deleteButton.setAccessibilityLabel("Delete take from \(take.createdAt.formatted(date: .abbreviated, time: .shortened))")
             if take.url == loadedTake {
                 let player = NSHostingView(rootView: PlaybackIndicatorView(
                     audioManager: audio, libraryWidth: width, onClose: stopPlayback
@@ -290,13 +296,13 @@ final class ParrotSettingsController: NSWindowController, NSTableViewDataSource,
                 player.widthAnchor.constraint(equalToConstant: width).isActive = true
                 player.heightAnchor.constraint(equalToConstant: PanelMetrics.windowSize(for: PanelMetrics.playbackBody).height).isActive = true
                 let activeRow = vertical(spacing: 2)
-                activeRow.addArrangedSubview(row(name, saveButton))
+                activeRow.addArrangedSubview(row(name, saveButton, deleteButton))
                 activeRow.addArrangedSubview(player)
                 rows.append(activeRow)
             } else {
                 let play = button(AudioPanelAction.play.title) { [weak self] in self?.audio.play(url: take.url) }
                 play.isEnabled = !audio.isRecording
-                rows.append(row(name, play, saveButton))
+                rows.append(row(name, play, saveButton, deleteButton))
             }
         }
         if rows.isEmpty { rows = [row(detail("No finished takes yet. Record something to listen again or save a copy."))] }
