@@ -352,6 +352,51 @@ import AppKit
         }
     }
 
+    func testPlaybackSpeedPersistsAndStaysInRange() {
+        let name = "ParrotTests-\(UUID())", defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let manager = AudioManager(defaults: defaults)
+        XCTAssertEqual(manager.playbackSpeed, 1)
+        manager.playbackSpeed = 0.75
+        manager.saveSettings()
+        XCTAssertEqual(AudioManager(defaults: defaults).playbackSpeed, 0.75)
+        for (saved, expected) in [(9.0, 1.5), (0.0, 0.5), (Double.nan, 1.0)] {
+            defaults.set(saved, forKey: "playbackSpeed")
+            XCTAssertEqual(AudioManager(defaults: defaults).playbackSpeed, expected)
+        }
+    }
+
+    func testDeletingATakeNeverTouchesTheOneBeingRecorded() throws {
+        let (manager, _, _) = try cueFixture()
+        var trashed: [URL] = []
+        manager.trash = { trashed.append($0); try FileManager.default.removeItem(at: $0) }
+        manager.startRecording()
+        let first = try XCTUnwrap(manager.currentRecordingURL)
+        manager.deleteRecording(first)
+        XCTAssertTrue(trashed.isEmpty)
+        XCTAssertTrue(manager.isRecording)
+        manager.stopRecordingAndPlayback()
+
+        manager.startRecording()
+        defer { manager.cancelRecording() }
+        manager.deleteRecording(first)
+        XCTAssertEqual(trashed, [first])
+        XCTAssertNil(manager.latestFinishedRecordingURL)
+        XCTAssertNotNil(manager.currentRecordingURL)
+    }
+
+    func testDeletingTheLoadedTakeClearsItAndFailuresAreExplained() throws {
+        let (manager, _, _) = try cueFixture()
+        manager.trash = { _ in throw CocoaError(.fileWriteNoPermission) }
+        manager.startRecording()
+        let take = try XCTUnwrap(manager.currentRecordingURL)
+        manager.stopRecordingAndPlayback()
+        manager.deleteRecording(take)
+        XCTAssertNil(manager.currentRecordingURL)
+        XCTAssertNotNil(manager.lastError)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: take.path))
+    }
+
     func testMissingOutputDeviceFallsBackToTheSystemOutput() {
         XCTAssertNil(AudioManager.outputDevice(selected: nil, available: ["speakers"]))
         XCTAssertNil(AudioManager.outputDevice(selected: "airpods", available: ["speakers"]))
