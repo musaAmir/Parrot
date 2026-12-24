@@ -306,6 +306,58 @@ import AppKit
         XCTAssertNil(tracker.handle(keyCode: 6, flags: [], isDown: false, isRepeat: false, hold: hold, toggle: .disabled))
     }
 
+    func testMissedKeyReleaseEndsThePressOnlyWhenTheKeyIsUp() {
+        var tracker = ShortcutPressTracker()
+        let hold = KeyBinding(keyCode: 6, flags: .maskCommand, isEnabled: true)
+        XCTAssertEqual(tracker.releaseMissedKeys(isDown: { _ in false }), [])
+        _ = tracker.handle(keyCode: 6, flags: hold.flags, isDown: true, isRepeat: false, hold: hold, toggle: .disabled)
+        XCTAssertEqual(tracker.releaseMissedKeys(isDown: { $0 == 6 }), [], "The key is still held")
+        XCTAssertEqual(tracker.releaseMissedKeys(isDown: { _ in false }), [.holdUp])
+        XCTAssertEqual(tracker.releaseMissedKeys(isDown: { _ in false }), [])
+        XCTAssertEqual(tracker.handle(keyCode: 6, flags: hold.flags, isDown: true, isRepeat: false, hold: hold, toggle: .disabled), .holdDown,
+                       "The next press must start a take instead of being swallowed")
+    }
+
+    func testShiftAloneCannotBecomeAShortcut() {
+        XCTAssertFalse(KeyBinding.isAllowed(keyCode: 0, flags: []))
+        XCTAssertFalse(KeyBinding.isAllowed(keyCode: 0, flags: .maskShift), "⇧A types a capital letter")
+        XCTAssertFalse(KeyBinding.isAllowed(keyCode: 96, flags: []))
+        XCTAssertTrue(KeyBinding.isAllowed(keyCode: 96, flags: .maskShift))
+        XCTAssertTrue(KeyBinding.isAllowed(keyCode: 6, flags: [.maskCommand, .maskShift]))
+        XCTAssertTrue(KeyBinding.isAllowed(keyCode: 6, flags: .maskAlternate))
+    }
+
+    func testSavingDuringARecordingOffersTheFinishedTake() throws {
+        let (manager, _, _) = try cueFixture()
+        manager.startRecording()
+        XCTAssertNil(manager.latestFinishedRecordingURL, "An unfinished file can't be opened after copying")
+        let finished = try XCTUnwrap(manager.currentRecordingURL)
+        manager.stopRecordingAndPlayback()
+        XCTAssertEqual(manager.latestFinishedRecordingURL, finished)
+        manager.startRecording()
+        defer { manager.cancelRecording() }
+        XCTAssertNotEqual(manager.currentRecordingURL, finished)
+        XCTAssertEqual(manager.latestFinishedRecordingURL?.resolvingSymlinksInPath(), finished.resolvingSymlinksInPath())
+    }
+
+    func testDiscardingTheLastTakeHonoursTheRetentionSetting() throws {
+        for keep in [true, false] {
+            let (manager, _, _) = try cueFixture()
+            manager.keepRecordings = keep
+            manager.startRecording()
+            let take = try XCTUnwrap(manager.currentRecordingURL)
+            manager.stopRecordingWithoutPlayback(discardTake: false)
+            manager.discardCurrentRecording() // As when quitting.
+            XCTAssertEqual(FileManager.default.fileExists(atPath: take.path), keep)
+        }
+    }
+
+    func testMissingOutputDeviceFallsBackToTheSystemOutput() {
+        XCTAssertNil(AudioManager.outputDevice(selected: nil, available: ["speakers"]))
+        XCTAssertNil(AudioManager.outputDevice(selected: "airpods", available: ["speakers"]))
+        XCTAssertEqual(AudioManager.outputDevice(selected: "airpods", available: ["speakers", "airpods"]), "airpods")
+    }
+
     @MainActor func testCancelledDelayedPlaybackNeverStarts() async {
         let scheduler = PlaybackScheduler()
         let unexpected = expectation(description: "Cancelled playback")

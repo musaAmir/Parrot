@@ -549,7 +549,10 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
             let player = try AVAudioPlayer(contentsOf: url)
             player.delegate = self
             player.volume = Float(playbackVolume)
-            if let uid = selectedOutputDeviceID { player.currentDevice = uid }
+            // Unplugged headphones shouldn't silence every take: fall back to the system output.
+            if let uid = Self.outputDevice(selected: selectedOutputDeviceID, available: getAvailableOutputDevices().map(\.uid)) {
+                player.currentDevice = uid
+            }
             guard player.prepareToPlay(), player.play() else {
                 lastError = "Playback couldn’t start. Check the selected output device."
                 return
@@ -673,6 +676,14 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         return url
     }
 
+    /// The newest take that is safe to copy. The file being recorded has no index yet,
+    /// so a copy of it could never be opened.
+    var latestFinishedRecordingURL: URL? {
+        guard isRecording else { return currentRecordingURL ?? recentRecordings().first?.url }
+        let active = recordedFileURL?.resolvingSymlinksInPath().path
+        return recentRecordings().first { $0.url.resolvingSymlinksInPath().path != active }?.url
+    }
+
     /// Releases the current take, deleting the file unless the user asked to keep
     /// recordings around. Nothing used to call this, so every recording ever made
     /// stayed in the temp directory forever.
@@ -703,6 +714,10 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
 
     func getAvailableOutputDevices() -> [AudioDevice] {
         AudioDevices.devices(for: .output)
+    }
+
+    static func outputDevice(selected: String?, available: [String]) -> String? {
+        selected.flatMap { available.contains($0) ? $0 : nil }
     }
 
     // MARK: - Device routing

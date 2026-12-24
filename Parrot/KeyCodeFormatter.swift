@@ -60,7 +60,8 @@ enum KeyCodeFormatter {
                 UInt16(kUCKeyActionDisplay),
                 0,  // no modifiers: we want the key's own label, not ⌥-variants
                 UInt32(LMGetKbdType()),
-                OptionBits(kUCKeyTranslateNoDeadKeysBit),
+                // The Mask, not the Bit: that constant is 0, which left dead keys like ¨ unnamed.
+                OptionBits(kUCKeyTranslateNoDeadKeysMask),
                 &deadKeyState,
                 characters.count,
                 &length,
