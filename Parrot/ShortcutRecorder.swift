@@ -133,6 +133,13 @@ class ShortcutRecorderView: NSView {
         })
     }
 
+    /// ⌘ combinations are offered here before the menus, so recording ⌘Q doesn't quit Parrot.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard isRecording, event.type == .keyDown else { return super.performKeyEquivalent(with: event) }
+        keyDown(with: event)
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
         guard isCaptureEnabled else { return }
         if !isRecording {
@@ -148,7 +155,8 @@ class ShortcutRecorderView: NSView {
 
         let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
 
-        if modifiers.isEmpty {
+        if !KeyBinding.isAllowed(keyCode: event.keyCode, flags: AppDelegate.cgFlags(modifiers)) {
+            NSSound.beep()
             flashInvalid()
             return
         }

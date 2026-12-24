@@ -54,6 +54,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
     var cancellables = Set<AnyCancellable>()
     var launchAtLoginItem: NSMenuItem?
     var recentRecordingsItem: NSMenuItem?
+    private var problemItem: NSMenuItem?
 
     // Global keyboard shortcut plumbing
     private var eventTap: CFMachPort?
@@ -250,6 +251,13 @@ final class ShortcutSnapshot: @unchecked Sendable {
 
         let menu = NSMenu()
         menu.delegate = self
+        // menuNeedsUpdate decides what is enabled; automatic enabling would overrule it.
+        menu.autoenablesItems = false
+
+        problemItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        problemItem?.isEnabled = false
+        problemItem?.isHidden = true
+        menu.addItem(problemItem!)
 
         let saveItem = NSMenuItem(title: "Save Last Recording…", action: #selector(saveLastRecording), keyEquivalent: "s")
         saveItem.target = self
@@ -302,6 +310,9 @@ final class ShortcutSnapshot: @unchecked Sendable {
         guard menu == statusItem?.menu else { return }
 
         updateLaunchAtLoginState()
+        // A failed shortcut recording otherwise only flashes the panel, with no reason given.
+        problemItem?.title = audioManager.lastError ?? ""
+        problemItem?.isHidden = audioManager.lastError == nil
         menu.items.first(where: { $0.action == #selector(checkForUpdates) })?.isEnabled = updates.canCheckForUpdates
         menu.items.first(where: { $0.action == #selector(toggleAutomaticUpdates) })?.state = updates.automaticallyChecksForUpdates ? .on : .off
 
@@ -348,8 +359,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
     }
 
     @objc func saveLastRecording() {
-        guard let source = audioManager.currentRecordingURL
-            ?? audioManager.recentRecordings().first?.url else {
+        guard let source = audioManager.latestFinishedRecordingURL else {
             let alert = NSAlert()
             alert.messageText = "Nothing to Save"
             alert.informativeText = "Record something first, then save it from here."
@@ -406,10 +416,10 @@ final class ShortcutSnapshot: @unchecked Sendable {
     func applicationWillTerminate(_ notification: Notification) {
         // Never leave the user's machine routed to a device we borrowed.
         audioManager.stopRecordingWithoutPlayback(discardTake: false)
-        audioManager.stopPlayback()
+        // With "Keep recent recordings" off, the last take must not outlive the app.
+        audioManager.discardCurrentRecording()
         audioManager.saveSettings()
-        if let eventTap { CFMachPortInvalidate(eventTap) }
-        if let eventTapRunLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), eventTapRunLoopSource, .commonModes) }
+        removeEventTap()
         audioManager.pruneStoredRecordings()
 
         // Clean up all timers to prevent energy usage
@@ -491,19 +501,26 @@ final class ShortcutSnapshot: @unchecked Sendable {
             return
         }
         guard !CGEvent.tapIsEnabled(tap: tap) else { return }
+        guard AXIsProcessTrusted() else { accessibilityAccessWasRemoved(); return }
         Log.shortcuts.notice("Event tap was disabled by the system; re-enabling.")
         CGEvent.tapEnable(tap: tap, enable: true)
+        finishMissedPresses()
     }
 
     func setupEventTapRecovery() {
         // Taps commonly die across sleep/wake and fast user switching.
         let workspaceCenter = NSWorkspace.shared.notificationCenter
-        workspaceCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.shortcutPresses.reset()
-                self?.toggleShortcutHoldTimer?.invalidate()
-                self?.audioManager.stopRecordingWithoutPlayback(discardTake: false)
-                self?.audioManager.stopPlayback()
+        // Also stop when another user takes over the screen: the shortcut can't be released
+        // from here any more, and the microphone would record them.
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.shortcutPresses.reset()
+                    self?.toggleShortcutHoldTimer?.invalidate()
+                    self?.toggleShortcutIsInHoldMode = false
+                    self?.audioManager.stopRecordingWithoutPlayback(discardTake: false)
+                    self?.audioManager.stopPlayback()
+                }
             }
         }
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
@@ -517,27 +534,27 @@ final class ShortcutSnapshot: @unchecked Sendable {
         }
     }
 
+    nonisolated static func cgFlags(_ modifiers: NSEvent.ModifierFlags) -> CGEventFlags {
+        var flags: CGEventFlags = []
+        if modifiers.contains(.command) { flags.insert(.maskCommand) }
+        if modifiers.contains(.option) { flags.insert(.maskAlternate) }
+        if modifiers.contains(.shift) { flags.insert(.maskShift) }
+        if modifiers.contains(.control) { flags.insert(.maskControl) }
+        return flags
+    }
+
     /// Copies the current shortcut settings into the lock-protected snapshot the
     /// event tap callback reads.
     func publishShortcutSnapshot() {
-        func cgFlags(_ modifiers: NSEvent.ModifierFlags) -> CGEventFlags {
-            var flags: CGEventFlags = []
-            if modifiers.contains(.command) { flags.insert(.maskCommand) }
-            if modifiers.contains(.option) { flags.insert(.maskAlternate) }
-            if modifiers.contains(.shift) { flags.insert(.maskShift) }
-            if modifiers.contains(.control) { flags.insert(.maskControl) }
-            return flags
-        }
-
         shortcutSnapshot.update(
             hold: KeyBinding(
                 keyCode: audioManager.shortcutKeyCode,
-                flags: cgFlags(audioManager.shortcutModifierFlags),
+                flags: Self.cgFlags(audioManager.shortcutModifierFlags),
                 isEnabled: audioManager.holdModeEnabled
             ),
             toggle: KeyBinding(
                 keyCode: audioManager.toggleShortcutKeyCode,
-                flags: cgFlags(audioManager.toggleShortcutModifierFlags),
+                flags: Self.cgFlags(audioManager.toggleShortcutModifierFlags),
                 isEnabled: audioManager.toggleModeEnabled
             )
         )
@@ -563,8 +580,12 @@ final class ShortcutSnapshot: @unchecked Sendable {
         // us by delivering one of these two event types. Turning it straight back
         // on is the only thing that keeps the shortcuts alive.
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = eventTap {
-                CGEvent.tapEnable(tap: tap, enable: true)
+            if AXIsProcessTrusted() {
+                if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+                finishMissedPresses()
+            } else {
+                // Access was withdrawn. Fighting macOS for the tap can stall the keyboard.
+                DispatchQueue.main.async { [weak self] in self?.accessibilityAccessWasRemoved() }
             }
             return nil
         }
@@ -587,6 +608,11 @@ final class ShortcutSnapshot: @unchecked Sendable {
             isDown: type == .keyDown, isRepeat: isRepeat, hold: hold, toggle: toggle) else {
             return Unmanaged.passUnretained(event)
         }
+        perform(action)
+        return nil
+    }
+
+    private func perform(_ action: ShortcutPressTracker.Action) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             switch action {
@@ -597,7 +623,32 @@ final class ShortcutSnapshot: @unchecked Sendable {
             case .consume: break
             }
         }
-        return nil
+    }
+
+    private func finishMissedPresses() {
+        for action in shortcutPresses.releaseMissedKeys(isDown: { CGEventSource.keyState(.hidSystemState, key: $0) }) {
+            perform(action)
+        }
+    }
+
+    private func accessibilityAccessWasRemoved() {
+        guard eventTap != nil else { return }
+        Log.shortcuts.notice("Accessibility access was removed; shortcuts are off until it returns.")
+        // Nothing will report the release now, so end a held recording here.
+        for action in shortcutPresses.releaseMissedKeys(isDown: { _ in false }) where action == .holdUp { perform(action) }
+        toggleShortcutHoldTimer?.invalidate()
+        toggleShortcutHoldTimer = nil
+        removeEventTap()
+        eventTapCreationFailed = true
+        permissionManager.refreshPermissions()
+        startPermissionMonitoring()
+    }
+
+    private func removeEventTap() {
+        if let eventTap { CFMachPortInvalidate(eventTap) }
+        if let eventTapRunLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), eventTapRunLoopSource, .commonModes) }
+        eventTap = nil
+        eventTapRunLoopSource = nil
     }
 
     // MARK: - Toggle shortcut press handling
@@ -771,6 +822,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
             return
         }
 
+        permissionCheckTimer?.invalidate()
         // Check every 3 seconds instead of every 1 second to reduce energy usage
         permissionCheckTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
