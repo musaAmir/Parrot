@@ -124,7 +124,13 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     @Published var toggleShortcutModifierFlags: NSEvent.ModifierFlags = [.command, .shift]
 
     // Audio output settings
-    @Published var playbackVolume: Double = 1.0
+    @Published var playbackVolume: Double = 1.0 {
+        didSet { audioPlayer?.volume = Float(playbackVolume) }
+    }
+    /// Slower playback makes it easier to hear how something was said. The pitch stays the same.
+    @Published var playbackSpeed: Double = 1.0 {
+        didSet { audioPlayer?.rate = Float(playbackSpeed) }
+    }
     @Published var selectedOutputDeviceID: String?
 
     // App appearance
@@ -162,6 +168,8 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     private var appliedInputUID: String?
     private let playbackScheduler = PlaybackScheduler()
     private let recordingDirectory: URL?
+    /// Replaced in tests, which must not fill the Trash.
+    var trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults = .standard, recordingDirectory: URL? = nil, feedbackSounds: RecordingFeedback = SystemRecordingFeedback(), makeRecorder: @escaping (URL, [String: Any]) throws -> RecordingSession = { try AVAudioRecorder(url: $0, settings: $1) }) {
@@ -192,6 +200,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
             $toggleShortcutKeyCode.map { _ in }.eraseToAnyPublisher(),
             $toggleShortcutModifierFlags.map { _ in }.eraseToAnyPublisher(),
             $playbackVolume.map { _ in }.eraseToAnyPublisher(),
+            $playbackSpeed.map { _ in }.eraseToAnyPublisher(),
             $selectedInputDeviceUID.map { _ in }.eraseToAnyPublisher(),
             $selectedOutputDeviceID.map { _ in }.eraseToAnyPublisher(),
             $showDockIcon.map { _ in }.eraseToAnyPublisher(),
@@ -243,6 +252,9 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         if let savedVolume = defaults.value(forKey: "playbackVolume") as? Double {
             playbackVolume = savedVolume
         }
+        if let savedSpeed = defaults.value(forKey: "playbackSpeed") as? Double {
+            playbackSpeed = savedSpeed
+        }
         if let savedOutputDeviceID = defaults.string(forKey: "selectedOutputDeviceID") {
             selectedOutputDeviceID = savedOutputDeviceID
         }
@@ -274,6 +286,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
 
         playbackDelay = Self.clamped(playbackDelay, to: 0...5, fallback: 0.5)
         playbackVolume = Self.clamped(playbackVolume, to: 0...1, fallback: 1)
+        playbackSpeed = Self.clamped(playbackSpeed, to: Self.playbackSpeeds, fallback: 1)
         maxRecordingDuration = Self.clamped(maxRecordingDuration, to: 10...600, fallback: 120)
         overlayDismissDelay = Self.clamped(overlayDismissDelay, to: 1...20, fallback: 5)
 
@@ -296,6 +309,8 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         }
     }
 
+    static let playbackSpeeds = 0.5...1.5
+
     private static func clamped(_ value: Double, to range: ClosedRange<Double>, fallback: Double) -> Double {
         value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
     }
@@ -314,6 +329,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         defaults.set(toggleShortcutKeyCode, forKey: "toggleShortcutKeyCode")
         defaults.set(toggleShortcutModifierFlags.rawValue, forKey: "toggleShortcutModifierFlags")
         defaults.set(playbackVolume, forKey: "playbackVolume")
+        defaults.set(playbackSpeed, forKey: "playbackSpeed")
         defaults.setOrRemove(selectedOutputDeviceID, forKey: "selectedOutputDeviceID")
         defaults.setOrRemove(selectedInputDeviceUID, forKey: "selectedInputDeviceUID")
         defaults.set(showDockIcon, forKey: "showDockIcon")
@@ -549,6 +565,8 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
             let player = try AVAudioPlayer(contentsOf: url)
             player.delegate = self
             player.volume = Float(playbackVolume)
+            player.enableRate = true // must be set before prepareToPlay
+            player.rate = Float(playbackSpeed)
             // Unplugged headphones shouldn't silence every take: fall back to the system output.
             if let uid = Self.outputDevice(selected: selectedOutputDeviceID, available: getAvailableOutputDevices().map(\.uid)) {
                 player.currentDevice = uid
@@ -706,6 +724,20 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
 
     func recentRecordings() -> [Recording] {
         RecordingStore.recentRecordings(in: recordingDirectory ?? RecordingStore.directory)
+    }
+
+    /// Moves a finished take to the Trash, so a mistaken click can be undone in Finder.
+    func deleteRecording(_ url: URL) {
+        let path = url.resolvingSymlinksInPath().path
+        let isLoaded = recordedFileURL?.resolvingSymlinksInPath().path == path
+        guard !(isRecording && isLoaded) else { return }
+        if isLoaded {
+            stopPlayback()
+            recordedFileURL = nil
+        }
+        do { try trash(url) }
+        catch { lastError = "The take couldn’t be deleted: \(error.localizedDescription)" }
+        objectWillChange.send()
     }
 
     func getAvailableInputDevices() -> [AudioDevice] {
