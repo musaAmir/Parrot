@@ -7,7 +7,7 @@ let package = Package(
     targets: [
         .target(name: "ParrotCore", path: "Parrot", exclude: [
             "Assets.xcassets", "Info.plist", "Parrot.entitlements", "ParrotApp.swift",
-            "AppDelegate.swift", "PermissionManager.swift", "SettingsView.swift",
+            "AppDelegate.swift", "SettingsView.swift",
             "ShortcutRecorder.swift", "KeyCodeFormatter.swift", "RecordingIndicatorWindow.swift",
             "PlaybackIndicatorWindow.swift", "UpdateController.swift", "FloatingPanelWindow.swift", "WelcomeSetupView.swift"
         ], swiftSettings: [.swiftLanguageMode(.v5)]),

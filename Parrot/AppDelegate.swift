@@ -67,10 +67,11 @@ final class ShortcutSnapshot: @unchecked Sendable {
     var overlayDismissTimer: Timer?
     var playbackOverlayShown = false
 
-    // Smart shortcut state tracking
-    var toggleShortcutPressTime: Date?
-    var toggleShortcutHoldTimer: Timer?
-    var toggleShortcutIsInHoldMode = false
+    private lazy var shortcutActions = ShortcutActionRouter(
+        isRecording: { [weak self] in self?.audioManager.isRecording ?? false },
+        start: { [weak self] in self?.beginShortcutRecording() },
+        stop: { [weak self] in self?.audioManager.stopRecordingAndPlayback() }
+    )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = UserDefaults.standard
@@ -382,17 +383,13 @@ final class ShortcutSnapshot: @unchecked Sendable {
         panel.nameFieldStringValue = "Parrot Recording.m4a"
         panel.canCreateDirectories = true
 
-        if panel.runModal() == .OK, let destination = panel.url {
-            do {
-                if source.standardizedFileURL != destination.standardizedFileURL {
-                    try Data(contentsOf: source, options: .mappedIfSafe).write(to: destination, options: .atomic)
-                }
-                Log.audio.info("Saved recording")
-            } catch {
-                Log.audio.error("Failed to save recording: \(error.localizedDescription)")
-                let alert = NSAlert(error: error)
-                alert.runModal()
-            }
+        do {
+            let saved = try RecordingStore.saveCopy(of: source) { panel.runModal() == .OK ? panel.url : nil }
+            if saved { Log.audio.info("Saved recording") }
+        } catch {
+            Log.audio.error("Failed to save recording: \(error.localizedDescription)")
+            let alert = NSAlert(error: error)
+            alert.runModal()
         }
 
         if wasAccessory && !audioManager.showDockIcon && settingsWindow == nil {
@@ -426,8 +423,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
         stopPermissionMonitoring()
         overlayDismissTimer?.invalidate()
         overlayDismissTimer = nil
-        toggleShortcutHoldTimer?.invalidate()
-        toggleShortcutHoldTimer = nil
+        shortcutActions.cancelTogglePress()
     }
 
     private func beginShortcutRecording() {
@@ -516,8 +512,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
             workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.shortcutPresses.reset()
-                    self?.toggleShortcutHoldTimer?.invalidate()
-                    self?.toggleShortcutIsInHoldMode = false
+                    self?.shortcutActions.cancelTogglePress()
                     self?.audioManager.stopRecordingWithoutPlayback(discardTake: false)
                     self?.audioManager.stopPlayback()
                 }
@@ -613,16 +608,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
     }
 
     private func perform(_ action: ShortcutPressTracker.Action) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            switch action {
-            case .holdDown: self.beginShortcutRecording()
-            case .holdUp: self.audioManager.stopRecordingAndPlayback()
-            case .toggleDown: self.beginToggleShortcutPress()
-            case .toggleUp: self.endToggleShortcutPress()
-            case .consume: break
-            }
-        }
+        DispatchQueue.main.async { [weak self] in self?.shortcutActions.perform(action) }
     }
 
     private func finishMissedPresses() {
@@ -636,8 +622,7 @@ final class ShortcutSnapshot: @unchecked Sendable {
         Log.shortcuts.notice("Accessibility access was removed; shortcuts are off until it returns.")
         // Nothing will report the release now, so end a held recording here.
         for action in shortcutPresses.releaseMissedKeys(isDown: { _ in false }) where action == .holdUp { perform(action) }
-        toggleShortcutHoldTimer?.invalidate()
-        toggleShortcutHoldTimer = nil
+        shortcutActions.cancelTogglePress()
         removeEventTap()
         eventTapCreationFailed = true
         permissionManager.refreshPermissions()
@@ -649,46 +634,6 @@ final class ShortcutSnapshot: @unchecked Sendable {
         if let eventTapRunLoopSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), eventTapRunLoopSource, .commonModes) }
         eventTap = nil
         eventTapRunLoopSource = nil
-    }
-
-    // MARK: - Toggle shortcut press handling
-
-    /// A tap starts/stops recording; holding past `toggleHoldThreshold` instead
-    /// behaves like the hold shortcut, so a long press never leaves a recording
-    /// running by accident.
-    private static let toggleHoldThreshold: TimeInterval = 1.5
-
-    private func beginToggleShortcutPress() {
-        toggleShortcutPressTime = Date()
-        toggleShortcutIsInHoldMode = false
-
-        toggleShortcutHoldTimer?.invalidate()
-        toggleShortcutHoldTimer = Timer.scheduledTimer(
-            withTimeInterval: Self.toggleHoldThreshold, repeats: false
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self = self else { return }
-                Log.shortcuts.debug("Toggle shortcut held past threshold - switching to hold mode")
-                self.toggleShortcutIsInHoldMode = true
-                self.beginShortcutRecording()
-            }
-        }
-    }
-
-    private func endToggleShortcutPress() {
-        toggleShortcutHoldTimer?.invalidate()
-        toggleShortcutHoldTimer = nil
-
-        if toggleShortcutIsInHoldMode {
-            audioManager.stopRecordingAndPlayback()
-            toggleShortcutIsInHoldMode = false
-        } else if audioManager.isRecording {
-            audioManager.stopRecordingAndPlayback()
-        } else {
-            beginShortcutRecording()
-        }
-
-        toggleShortcutPressTime = nil
     }
 
     @objc func openWelcomeSetup() {
