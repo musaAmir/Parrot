@@ -70,6 +70,21 @@ enum RecordingStore {
         if folder == directory { removeLegacyTemporaryRecordings() }
     }
 
+    /// Copies a take to the place the user picks. Returns false if they cancel.
+    ///
+    /// Reads the take first: shortcuts still work while the save panel is open, and
+    /// starting a new take can delete this one.
+    static func saveCopy(of source: URL, choosingDestination: () -> URL?) throws -> Bool {
+        let audio = try Data(contentsOf: source)
+        guard let destination = choosingDestination() else { return false }
+        // Saving a take over itself needs no copy, unless it was deleted meanwhile.
+        if source.standardizedFileURL != destination.standardizedFileURL
+            || !FileManager.default.fileExists(atPath: destination.path) {
+            try audio.write(to: destination, options: .atomic)
+        }
+        return true
+    }
+
     private static func storedFiles(in folder: URL) -> [(url: URL, created: Date)] {
         let contents = (try? FileManager.default.contentsOfDirectory(
             at: folder,

@@ -156,6 +156,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     private let feedbackSounds: RecordingFeedback
     private var audioRecorder: RecordingSession?
     private let makeRecorder: (URL, [String: Any]) throws -> RecordingSession
+    private let makePlayer: (URL) throws -> AVAudioPlayer
     private var audioPlayer: AVAudioPlayer?
     private var recordedFileURL: URL?
     private var cancellables = Set<AnyCancellable>()
@@ -172,10 +173,11 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     var trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
     private let defaults: UserDefaults
 
-    init(defaults: UserDefaults = .standard, recordingDirectory: URL? = nil, feedbackSounds: RecordingFeedback = SystemRecordingFeedback(), makeRecorder: @escaping (URL, [String: Any]) throws -> RecordingSession = { try AVAudioRecorder(url: $0, settings: $1) }) {
+    init(defaults: UserDefaults = .standard, recordingDirectory: URL? = nil, feedbackSounds: RecordingFeedback = SystemRecordingFeedback(), makeRecorder: @escaping (URL, [String: Any]) throws -> RecordingSession = { try AVAudioRecorder(url: $0, settings: $1) }, makePlayer: @escaping (URL) throws -> AVAudioPlayer = { try AVAudioPlayer(contentsOf: $0) }) {
         self.feedbackSounds = feedbackSounds
         self.defaults = defaults
         self.recordingDirectory = recordingDirectory
+        self.makePlayer = makePlayer
         self.makeRecorder = makeRecorder
         super.init()
         loadSettings()
@@ -349,10 +351,11 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     func startRecording() {
         guard !isRecording else { return }
 
-        // The previous take is finished with by the time a new one starts.
+        // Keep the previous take until capture begins: if the microphone refuses
+        // to start, it is still the user's only recording.
         playbackScheduler.cancel()
         lastError = nil
-        discardCurrentRecording()
+        stopPlayback()
         recordingDuration = 0
         recordingLevel = 0
         isRecordingPaused = false
@@ -387,7 +390,7 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
             recorder.delegate = self
 
             audioRecorder = recorder
-            recordedFileURL = url
+            replaceCurrentRecording(with: url)
             recordingDuration = 0
             recordingLevel = 0
             isPreparingToRecord = false
@@ -415,6 +418,9 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
             isRecordingPaused = false
             startRecordingTimer()
         } else {
+            // Already stopped, e.g. at the time limit with its callback still queued.
+            // Resuming would call record() again and overwrite the finished file.
+            guard recorder.isRecording else { return }
             recordingDuration = recorder.currentTime
             recorder.pause()
             stopRecordingTimer()
@@ -495,7 +501,14 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     }
 
     func audioRecorderEncodeErrorDidOccur(_ recorder: AVAudioRecorder, error: Error?) {
-        guard audioRecorder === recorder else { return }
+        DispatchQueue.main.async { [weak self, weak recorder] in
+            guard let recorder else { return }
+            self?.recordingDidFail(recorder, error: error)
+        }
+    }
+
+    func recordingDidFail(_ recorder: RecordingSession, error: Error?) {
+        guard audioRecorder === recorder, isRecording else { return }
         cancelRecording()
         lastError = "Recording failed: \(error?.localizedDescription ?? "Audio encoding error.")"
     }
@@ -527,9 +540,10 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         feedbackSounds.cancel()
         isPreparingToRecord = false
         playbackScheduler.cancel()
+        let hadCapture = audioRecorder != nil
         audioRecorder?.delegate = nil
         audioRecorder?.stop()
-        if discardTake, audioRecorder != nil {
+        if discardTake, hadCapture {
             recordingDuration = 0
             if let url = recordedFileURL {
                 recordedFileURL = nil
@@ -541,7 +555,8 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         isRecordingPaused = false
         isRecording = false
         restoreDefaultDevices()
-        pruneStoredRecordings()
+        // A failed start or idle cancel captured nothing, so it replaces nothing.
+        if hadCapture { pruneStoredRecordings() }
     }
 
     // MARK: - Playback
@@ -559,10 +574,12 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         guard !isRecording else { return }
         stopPlayback()
         lastError = nil
-        recordedFileURL = url
 
         do {
-            let player = try AVAudioPlayer(contentsOf: url)
+            let player = try makePlayer(url)
+            // Only a readable file may become the current take: retention protects
+            // that one alone, so a deleted URL would expose the real last take.
+            recordedFileURL = url
             player.delegate = self
             player.volume = Float(playbackVolume)
             player.enableRate = true // must be set before prepareToPlay
@@ -613,7 +630,8 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         DispatchQueue.main.async { [weak self, weak player] in
-            guard let self, let player, self.audioPlayer === player else { return }
+            guard let self, let player, self.audioPlayer === player,
+                  !player.isPlaying else { return } // Replayed before this callback ran.
             self.onPlaybackFinished()
             if !flag { self.lastError = "Playback ended unexpectedly." }
         }
@@ -672,8 +690,10 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
     }
 
     func stopPlayback() {
-        // Dismissing an old player must not interrupt the cue for a new recording.
-        if !isPreparingToRecord { feedbackSounds.cancel() }
+        // Starting a take already stopped the player. Dismissing its old panel must
+        // not interrupt the new take's cue or restore the input device under it.
+        guard !isRecording else { return }
+        feedbackSounds.cancel()
         playbackScheduler.cancel()
         stopPlaybackTimer()
         isPlaying = false
@@ -712,6 +732,16 @@ class AudioManager: NSObject, ObservableObject, AVAudioPlayerDelegate, AVAudioRe
         recordedFileURL = nil
         if !keepRecordings {
             try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    /// Makes a take that is now capturing the current one, deleting the take it
+    /// replaces unless the user asked to keep recordings around.
+    private func replaceCurrentRecording(with url: URL) {
+        let previous = recordedFileURL
+        recordedFileURL = url
+        if !keepRecordings, let previous {
+            try? FileManager.default.removeItem(at: previous)
         }
     }
 

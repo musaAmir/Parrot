@@ -19,6 +19,15 @@ class PermissionManager: ObservableObject {
     @Published var microphoneStatus: PermissionStatus = .notDetermined
     @Published var accessibilityStatus: PermissionStatus = .notDetermined
 
+    private let microphoneAuthorization: () -> AVAuthorizationStatus
+    private let requestMicrophoneAccess: (@escaping (Bool) -> Void) -> Void
+
+    init(microphoneAuthorization: @escaping () -> AVAuthorizationStatus = { AVCaptureDevice.authorizationStatus(for: .audio) },
+         requestMicrophoneAccess: @escaping (@escaping (Bool) -> Void) -> Void = { AVCaptureDevice.requestAccess(for: .audio, completionHandler: $0) }) {
+        self.microphoneAuthorization = microphoneAuthorization
+        self.requestMicrophoneAccess = requestMicrophoneAccess
+    }
+
     enum PermissionStatus {
         case notDetermined
         case granted
@@ -42,7 +51,7 @@ class PermissionManager: ObservableObject {
     }
 
     func checkMicrophonePermission() {
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
+        switch microphoneAuthorization() {
         case .authorized:
             microphoneStatus = .granted
         case .denied, .restricted:
@@ -64,7 +73,7 @@ class PermissionManager: ObservableObject {
         case .notDetermined:
             guard !isRequestingMicrophone else { return }
             isRequestingMicrophone = true
-            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            requestMicrophoneAccess { [weak self] granted in
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.isRequestingMicrophone = false

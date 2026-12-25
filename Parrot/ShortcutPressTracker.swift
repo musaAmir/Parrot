@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 struct KeyBinding: Equatable {
     var keyCode: UInt16
@@ -37,7 +38,14 @@ struct ShortcutPressTracker {
             if toggledKey == keyCode { toggledKey = nil; return .toggleUp }
             return nil
         }
-        if heldKey == keyCode || toggledKey == keyCode { return .consume }
+        if heldKey == keyCode || toggledKey == keyCode {
+            // A fresh shortcut press means macOS never delivered the last key-up,
+            // e.g. while the event tap was disabled. Do not swallow the new press.
+            guard !isRepeat, hold.matches(keyCode: keyCode, flags: flags)
+                || toggle.matches(keyCode: keyCode, flags: flags) else { return .consume }
+            if heldKey == keyCode { heldKey = nil }
+            if toggledKey == keyCode { toggledKey = nil }
+        }
         guard !isRepeat else { return nil }
         if hold.matches(keyCode: keyCode, flags: flags) {
             heldKey = keyCode
@@ -60,4 +68,73 @@ struct ShortcutPressTracker {
     }
 
     mutating func reset() { heldKey = nil; toggledKey = nil }
+}
+
+/// Turns shortcut presses into starting and stopping a take.
+@MainActor final class ShortcutActionRouter {
+    private let toggleHoldThreshold: TimeInterval
+    private let isRecording: () -> Bool
+    private let start: () -> Void
+    private let stop: () -> Void
+    private var toggleHoldTimer: Timer?
+    private var toggleIsInHoldMode = false
+
+    /// A tap starts/stops recording; holding past `toggleHoldThreshold` instead
+    /// behaves like the hold shortcut, so a long press never leaves a recording
+    /// running by accident.
+    init(toggleHoldThreshold: TimeInterval = 1.5, isRecording: @escaping () -> Bool,
+         start: @escaping () -> Void, stop: @escaping () -> Void) {
+        self.toggleHoldThreshold = toggleHoldThreshold
+        self.isRecording = isRecording
+        self.start = start
+        self.stop = stop
+    }
+
+    func perform(_ action: ShortcutPressTracker.Action) {
+        switch action {
+        case .holdDown:
+            // The hold shortcut owns this take. If the toggle key-up was lost, its
+            // timer would otherwise start recording again after the hold ends.
+            cancelTogglePress()
+            start()
+        case .holdUp: stop()
+        case .toggleDown: beginTogglePress()
+        case .toggleUp: endTogglePress()
+        case .consume: break
+        }
+    }
+
+    func cancelTogglePress() {
+        toggleHoldTimer?.invalidate()
+        toggleHoldTimer = nil
+    }
+
+    private func beginTogglePress() {
+        toggleIsInHoldMode = false
+        toggleHoldTimer?.invalidate()
+        let timer = Timer(timeInterval: toggleHoldThreshold, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Log.shortcuts.debug("Toggle shortcut held past threshold - switching to hold mode")
+                self.toggleIsInHoldMode = true
+                self.start()
+            }
+        }
+        // Common modes, so it also fires while a save panel or menu is open.
+        RunLoop.main.add(timer, forMode: .common)
+        toggleHoldTimer = timer
+    }
+
+    private func endTogglePress() {
+        guard toggleHoldTimer != nil else { return } // A hold press took over.
+        cancelTogglePress()
+        if toggleIsInHoldMode {
+            stop()
+            toggleIsInHoldMode = false
+        } else if isRecording() {
+            stop()
+        } else {
+            start()
+        }
+    }
 }
